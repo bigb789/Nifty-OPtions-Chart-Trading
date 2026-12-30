@@ -1,8 +1,12 @@
 from datetime import datetime
+from pathlib import Path
+import sys
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from main import subtract_months
 from strategy import _close_trade, _ratcheted_stop, run_backtest
