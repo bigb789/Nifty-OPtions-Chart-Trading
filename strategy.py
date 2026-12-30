@@ -1,25 +1,15 @@
-"""EMA crossover options backtest with percentage slippage and capital-based reporting."""
+"""EMA crossover options backtest with capital-aware whole-lot sizing."""
+import math
 import pandas as pd
-
 from config import NiftyBacktestConfig as Config
 
 
 def add_indicators(candles):
     data = candles.copy().sort_index()
-    data["ema_fast"] = data["close"].ewm(
-        span=Config.fast_ema, adjust=False, min_periods=Config.fast_ema
-    ).mean()
-    data["ema_slow"] = data["close"].ewm(
-        span=Config.slow_ema, adjust=False, min_periods=Config.slow_ema
-    ).mean()
-    data["cross_up"] = (
-        (data["ema_fast"] > data["ema_slow"])
-        & (data["ema_fast"].shift(1) <= data["ema_slow"].shift(1))
-    )
-    data["cross_down"] = (
-        (data["ema_fast"] < data["ema_slow"])
-        & (data["ema_fast"].shift(1) >= data["ema_slow"].shift(1))
-    )
+    data["ema_fast"] = data["close"].ewm(span=Config.fast_ema, adjust=False, min_periods=Config.fast_ema).mean()
+    data["ema_slow"] = data["close"].ewm(span=Config.slow_ema, adjust=False, min_periods=Config.slow_ema).mean()
+    data["cross_up"] = (data["ema_fast"] > data["ema_slow"]) & (data["ema_fast"].shift(1) <= data["ema_slow"].shift(1))
+    data["cross_down"] = (data["ema_fast"] < data["ema_slow"]) & (data["ema_fast"].shift(1) >= data["ema_slow"].shift(1))
     return data
 
 
@@ -32,51 +22,43 @@ def _ratcheted_stop(entry, peak):
     if step and step > 0:
         gained = max(0.0, peak - entry)
         locked_steps = int(gained // step)
-        raw_stop = max(initial_stop,
-                       entry + locked_steps * step - Config.trail_sl_pts)
+        raw_stop = max(initial_stop, entry + locked_steps * step - Config.trail_sl_pts)
     return max(initial_stop, raw_stop)
 
 
 def run_backtest(candles, quantity=None, slippage_pct=0.0, capital=100000.0):
-    """Enter next candle open after EMA cross; apply adverse % slippage to both sides.
+    """Size whole lots from capital; Config.lots is the per-trade lot cap.
 
-    Stop/target levels use the observed option price. Entry fill is increased by
-    slippage_pct; exit fill is decreased by the same percentage. The configured
-    fee is deducted once per completed position.
+    If quantity is supplied it overrides lot sizing but the position is skipped
+    when its premium cost exceeds capital. No leverage is assumed.
     """
     if slippage_pct < 0 or slippage_pct >= 100:
         raise ValueError("slippage_pct must be between 0 and 100.")
     if capital <= 0:
         raise ValueError("capital must be greater than zero.")
+    if quantity is not None and int(quantity) <= 0:
+        raise ValueError("quantity must be greater than zero.")
 
     data = add_indicators(candles)
-    qty = int(quantity or (Config.lot_size * Config.lots))
     slip_rate = float(slippage_pct) / 100.0
-    trades = []
-    position = None
+    trades, position = [], None
     previous_day = None
+    skipped_for_capital = 0
+    peak_capital_deployed = 0.0
 
     for i in range(1, len(data)):
-        timestamp = data.index[i]
-        row = data.iloc[i]
-        previous = data.iloc[i - 1]
+        timestamp, row, previous = data.index[i], data.iloc[i], data.iloc[i - 1]
         session_day = timestamp.date()
 
         if position is not None and session_day != previous_day:
-            trades.append(_close_trade(
-                position, timestamp, float(previous["close"]),
-                "Session boundary", qty, slip_rate
-            ))
+            trades.append(_close_trade(position, timestamp, float(previous["close"]), "Session boundary", slip_rate))
             position = None
 
         if position is not None:
             old_peak = position["peak"]
             stop_level = _ratcheted_stop(position["entry"], old_peak)
             ttp_level = old_peak - Config.tp_trail_pts
-            reason = None
-            fill = None
-
-            # Conservative priority if both barriers are touched in one candle.
+            reason, fill = None, None
             if float(row["low"]) <= stop_level:
                 reason, fill = "Trailing SL", stop_level
             elif position["tp_armed"] and float(row["low"]) <= ttp_level:
@@ -87,73 +69,70 @@ def run_backtest(candles, quantity=None, slippage_pct=0.0, capital=100000.0):
                 reason, fill = "EOD 15:20", float(row["close"])
 
             if reason:
-                trades.append(_close_trade(
-                    position, timestamp, fill, reason, qty, slip_rate
-                ))
+                trades.append(_close_trade(position, timestamp, fill, reason, slip_rate))
                 position = None
             else:
                 position["peak"] = max(old_peak, float(row["high"]))
                 if float(row["high"]) >= position["entry"] + Config.tp_arm_pts:
                     position["tp_armed"] = True
 
-        if position is None and bool(previous["cross_up"]):
-            if Config.entry_time <= timestamp.time() < Config.eod_exit_time:
-                raw_entry = float(row["open"])
-                entry_fill = raw_entry * (1.0 + slip_rate)
-                position = {
-                    "entry_time": timestamp,
-                    "entry": entry_fill,
-                    "peak": raw_entry,
-                    "tp_armed": False,
-                }
+        if position is None and bool(previous["cross_up"]) and Config.entry_time <= timestamp.time() < Config.eod_exit_time:
+            raw_entry = float(row["open"])
+            entry_fill = raw_entry * (1.0 + slip_rate)
+            if quantity is not None:
+                qty = int(quantity)
+                required_capital = entry_fill * qty
+                if required_capital > capital:
+                    skipped_for_capital += 1
+                    previous_day = session_day
+                    continue
+            else:
+                lot_cost = entry_fill * Config.lot_size
+                affordable_lots = int(math.floor(capital / lot_cost)) if lot_cost > 0 else 0
+                lots = min(Config.lots, affordable_lots)
+                if lots < 1:
+                    skipped_for_capital += 1
+                    previous_day = session_day
+                    continue
+                qty = lots * Config.lot_size
+                required_capital = entry_fill * qty
+
+            peak_capital_deployed = max(peak_capital_deployed, required_capital)
+            position = {"entry_time": timestamp, "entry": entry_fill, "peak": raw_entry,
+                        "tp_armed": False, "quantity": qty}
 
         previous_day = session_day
 
     if position is not None and len(data):
-        trades.append(_close_trade(
-            position, data.index[-1], float(data.iloc[-1]["close"]),
-            "End of available data", qty, slip_rate
-        ))
+        trades.append(_close_trade(position, data.index[-1], float(data.iloc[-1]["close"]), "End of available data", slip_rate))
 
-    columns = [
-        "entry_time", "exit_time", "entry", "peak", "exit",
-        "qty", "reason", "net_pnl",
-    ]
+    columns = ["entry_time", "exit_time", "entry", "peak", "exit", "qty", "reason", "net_pnl"]
     log = pd.DataFrame(trades, columns=columns)
+    net_pnl = float(log["net_pnl"].sum()) if not log.empty else 0.0
     if log.empty:
-        return {
-            "total_trades": 0, "net_pnl": 0.0, "win_rate_pct": 0.0,
-            "max_drawdown": 0.0, "capital": round(float(capital), 2),
-            "return_on_capital_pct": 0.0,
-        }, log
-
-    equity = log["net_pnl"].cumsum()
-    peak_equity = equity.cummax().clip(lower=0)
-    drawdown = equity - peak_equity
-    net_pnl = float(log["net_pnl"].sum())
+        max_drawdown, win_rate = 0.0, 0.0
+    else:
+        equity = log["net_pnl"].cumsum()
+        max_drawdown = float((equity - equity.cummax().clip(lower=0)).min())
+        win_rate = float((log["net_pnl"] > 0).mean() * 100)
     summary = {
         "total_trades": int(len(log)),
         "net_pnl": round(net_pnl, 2),
-        "win_rate_pct": round(float((log["net_pnl"] > 0).mean() * 100), 2),
-        "max_drawdown": round(float(drawdown.min()), 2),
+        "win_rate_pct": round(win_rate, 2),
+        "max_drawdown": round(max_drawdown, 2),
         "capital": round(float(capital), 2),
         "return_on_capital_pct": round(net_pnl / float(capital) * 100, 2),
         "slippage_pct_each_side": round(float(slippage_pct), 4),
+        "max_capital_deployed": round(peak_capital_deployed, 2),
+        "entries_skipped_insufficient_capital": skipped_for_capital,
     }
     return summary, log
 
 
-def _close_trade(position, exit_time, raw_exit, reason, quantity, slip_rate):
+def _close_trade(position, exit_time, raw_exit, reason, slip_rate):
     exit_price = max(0.0, float(raw_exit) * (1.0 - slip_rate))
-    gross = (exit_price - position["entry"]) * quantity
-    net = gross - Config.fee_per_trade
-    return {
-        "entry_time": position["entry_time"],
-        "exit_time": exit_time,
-        "entry": round(float(position["entry"]), 2),
-        "peak": round(float(position["peak"]), 2),
-        "exit": round(exit_price, 2),
-        "qty": int(quantity),
-        "reason": reason,
-        "net_pnl": round(net, 2),
-    }
+    qty = int(position["quantity"])
+    net = (exit_price - position["entry"]) * qty - Config.fee_per_trade
+    return {"entry_time": position["entry_time"], "exit_time": exit_time,
+            "entry": round(float(position["entry"]), 2), "peak": round(float(position["peak"]), 2),
+            "exit": round(exit_price, 2), "qty": qty, "reason": reason, "net_pnl": round(net, 2)}
