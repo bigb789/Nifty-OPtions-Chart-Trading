@@ -116,6 +116,99 @@ class DhanClient:
         result = pd.concat(chunks).sort_index()
         return result[~result.index.duplicated(keep="last")]
 
+    def fetch_rolling_options(self, start_dt, end_dt, interval=None,
+                              expiry_flag="WEEK", expiry_code=1,
+                              strike="ATM-2", option_type="CE"):
+        """Fetch Dhan's rolling expired-option series in <=30-day date windows.
+
+        Strike is ATM-relative and therefore rolls with the underlying. Dhan's
+        expiryCode values for this endpoint are 1=near, 2=next, 3=far.
+        """
+        if expiry_flag not in ("WEEK", "MONTH"):
+            raise ValueError("expiry_flag must be WEEK or MONTH.")
+        if expiry_code not in (1, 2, 3):
+            raise ValueError("expiry_code must be 1 (near), 2 (next), or 3 (far).")
+        if option_type not in ("CE", "PE"):
+            raise ValueError("option_type must be CE or PE.")
+        if not (strike == "ATM" or
+                (strike.startswith("ATM+") or strike.startswith("ATM-"))):
+            raise ValueError("strike must be ATM or an ATM-relative strike such as ATM-2.")
+        interval = str(interval or Config.interval_minutes)
+        if interval not in ("1", "5", "15", "25", "60"):
+            raise ValueError("Unsupported Dhan rolling-option interval.")
+
+        cursor = pd.Timestamp(start_dt).date()
+        final_date = pd.Timestamp(end_dt).date()
+        chunks = []
+        side = "ce" if option_type == "CE" else "pe"
+        while cursor < final_date:
+            chunk_end = min(cursor + timedelta(days=30), final_date)
+            body = {
+                "exchangeSegment": Config.option_exchange_segment,
+                "interval": interval,
+                "securityId": int(Config.underlying_security_id),
+                "instrument": Config.option_instrument,
+                "expiryFlag": expiry_flag,
+                "expiryCode": expiry_code,
+                "strike": strike,
+                "drvOptionType": "CALL" if option_type == "CE" else "PUT",
+                "requiredData": ["open", "high", "low", "close", "volume", "strike", "spot"],
+                "fromDate": cursor.strftime("%Y-%m-%d"),
+                "toDate": chunk_end.strftime("%Y-%m-%d"),
+            }
+            response = self.session.post(
+                "https://api.dhan.co/v2/charts/rollingoption",
+                json=body,
+                timeout=Config.request_timeout_seconds,
+            )
+            if response.status_code >= 400:
+                raise DhanDataError(
+                    f"Dhan rolling-options API HTTP {response.status_code}: "
+                    f"{response.text[:1000]}"
+                )
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise DhanDataError("Dhan returned non-JSON rolling-options data.") from exc
+            if not isinstance(payload, dict) or payload.get("status") == "failure":
+                raise DhanDataError(f"Dhan rolling-options API failure: {payload}")
+            data = payload.get("data", payload)
+            leg = data.get(side) if isinstance(data, dict) else None
+            if isinstance(leg, dict) and leg.get("timestamp"):
+                required = ("timestamp", "open", "high", "low", "close")
+                lengths = {key: len(leg.get(key, [])) for key in required}
+                if len(set(lengths.values())) != 1:
+                    raise DhanDataError(
+                        "Dhan rolling-options response arrays have inconsistent lengths: "
+                        + str(lengths)
+                    )
+                frame = pd.DataFrame({
+                    key: leg.get(key, []) for key in
+                    ("timestamp", "open", "high", "low", "close", "volume", "strike", "spot")
+                    if leg.get(key) is not None
+                })
+                frame["timestamp"] = pd.to_datetime(
+                    pd.to_numeric(frame["timestamp"]), unit="s", utc=True
+                ).dt.tz_convert("Asia/Kolkata")
+                for column in ("open", "high", "low", "close", "volume", "strike", "spot"):
+                    if column in frame:
+                        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+                frame = frame.dropna(subset=["timestamp", "open", "high", "low", "close"])
+                chunks.append(frame.set_index("timestamp").sort_index())
+            cursor = chunk_end
+
+        if not chunks:
+            raise DhanDataError(
+                "Dhan returned no rolling option candles for the requested range. "
+                "Check API entitlement, expiryFlag/expiryCode, strike range, "
+                "and the requested dates."
+            )
+        result = pd.concat(chunks).sort_index()
+        result = result[~result.index.duplicated(keep="last")]
+        if result.empty:
+            raise DhanDataError("Rolling option response contained no valid OHLC candles.")
+        return result
+
     @staticmethod
     def select_option_contract(master, strike, option_type, as_of=None):
         as_of = pd.Timestamp(as_of or datetime.now().date()).normalize()
