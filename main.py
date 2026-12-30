@@ -1,5 +1,6 @@
 """Run the NIFTY ATM-100 historical options backtest. No orders are placed."""
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
@@ -12,7 +13,7 @@ def main():
     Config.validate()
     client = DhanClient(Config.access_token)
 
-    end_dt = datetime.now()
+    end_dt = datetime.now(ZoneInfo("Asia/Kolkata"))
     start_dt = end_dt - timedelta(days=Config.lookback_days)
 
     # Pull NIFTY 50 spot candles to calculate the current ATM-100 strike.
