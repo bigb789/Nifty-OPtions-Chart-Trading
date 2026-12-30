@@ -24,14 +24,18 @@ def add_indicators(candles):
 
 
 def _ratcheted_stop(entry, peak):
+    initial_stop = entry - Config.initial_sl_pts
+    # Keep the full initial stop until price has made a favourable new high.
+    if peak <= entry:
+        return initial_stop
     raw_stop = peak - Config.trail_sl_pts
     step = Config.trail_sl_step_pts
     if step and step > 0:
         gained = max(0.0, peak - entry)
         locked_steps = int(gained // step)
-        raw_stop = max(entry - Config.initial_sl_pts,
+        raw_stop = max(initial_stop,
                        entry + locked_steps * step - Config.trail_sl_pts)
-    return max(entry - Config.initial_sl_pts, raw_stop)
+    return max(initial_stop, raw_stop)
 
 
 def run_backtest(candles, quantity=None):
