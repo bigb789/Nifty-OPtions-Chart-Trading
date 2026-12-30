@@ -1,13 +1,13 @@
-# NIFTY ATM-100 Options Backtest (DhanHQ v2)
+# NIFTY Rolling Options Backtest (DhanHQ v2)
 
 Historical-data-only research project. It does not submit, modify, or cancel orders and contains no order-placement calls.
 
 ## Project modules
 
-- `config.py` — Dhan token placeholder and strategy parameters.
-- `dhan_client.py` — read-only scrip-master and intraday-candle retrieval.
-- `strategy.py` — EMA 9/21 entries, initial/trailing SL, trailing TP, EMA exit, EOD exit, percentage slippage and capital-return metrics.
-- `main.py` — interactive period, slippage and capital inputs; prints summary and complete trade log.
+- `config.py` — local Dhan access-token placeholder and strategy parameters.
+- `dhan_client.py` — read-only Dhan intraday and rolling expired-options data retrieval.
+- `strategy.py` — EMA 9/21 entries, initial/trailing SL, trailing TP, EMA exit, EOD exit, slippage and capital-aware lot sizing.
+- `main.py` — interactive period, slippage and capital inputs; fetches the rolling option series and prints the summary and complete trade log.
 
 ## Setup
 
@@ -18,35 +18,54 @@ python main.py
 
 Set `NiftyBacktestConfig.access_token` in `config.py` locally. Do not commit a real token to this public repository. Keep any real token out of screenshots and terminal history.
 
-## Interactive backtest inputs
+## Interactive inputs
 
-At launch, choose:
-- 1 month
-- 3 months
-- 6 months
-- 1 year
+Choose 1, 3, 6, or 12 months, then enter:
+- Slippage percentage per side (default 0.10%). Adverse slippage is applied to entry and exit fills.
+- Backtest capital (default ₹100,000). The strategy sizes whole lots based on option premium and available capital, capped by `Config.lots`; it does not assume leverage.
 
-Then enter:
-- Slippage percentage per side (default 0.10%). The model applies adverse slippage to both entry and exit fills.
-- Capital in INR (default ₹100,000). Capital is used to calculate return on capital; it does not currently change position size. Position size remains configured as `lot_size * lots` in `config.py`.
+## Historical option data model
 
-## Strategy and contract
+The backtest now calls Dhan's rolling expired-options endpoint:
 
-- Underlying: NIFTY 50.
-- Strike: latest spot rounded to nearest 50, then minus 100.
-- Option type: `CE` by default; change `option_type` to `PE` in `config.py`.
-- Quantity: one configured lot, default 65 units.
-- Candle interval: 5 minutes.
-- Entry: EMA 9 crosses above EMA 21; entry on next candle open.
-- Exits: initial SL 15 points, trailing SL 12 points, trailing TP arms at +25 points and trails by 8 points, bearish EMA cross, or EOD 15:20 IST.
-- Fee: ₹40 per completed trade.
+`POST https://api.dhan.co/v2/charts/rollingoption`
+
+- Underlying: NIFTY 50 (`securityId=13`).
+- Instrument: `OPTIDX`, exchange segment `NSE_FNO`.
+- Expiry: weekly near expiry (`expiryFlag=WEEK`, `expiryCode=1`). Dhan documents rolling endpoint expiry codes as 1=near, 2=next, 3=far.
+- Strike: `ATM-2`, i.e. two strikes below the contemporaneous ATM. For NIFTY's usual 50-point strike interval this is approximately 100 index points below ATM. The strike is relative and rolls with spot; it is not a fixed absolute strike.
+- Option side: `CE` by default; change `option_type` in `config.py` to `PE`.
+- Candle interval: 5 minutes by default.
+- Date windows: requested in chunks of no more than 30 days; Dhan documents a maximum 30-day range per request and up to five years of rolling expired-option history.
+- The program prints actual first/last candle timestamps, candle count and any returned historical strike values.
+
+Dhan rolling-options data is a continuous ATM-relative series across changing strikes/expiries. It is not the same as holding one fixed absolute-strike contract. The strategy backtests the returned continuous option-price series; it does not simulate contract-by-contract expiry settlement, expiry-day exercise/assignment, or contract-specific lot-size changes.
+
+## Strategy and execution assumptions
+
+- Entry: EMA 9 crosses above EMA 21; entry on the next candle open.
+- Initial stop: 15 option points.
+- Trailing stop: 12 points.
+- Trailing take-profit arms at +25 points and trails by 8 points.
+- Other exits: bearish EMA cross or EOD 15:20 IST.
+- Fee: simplified ₹40 per completed trade.
+- Slippage: adverse percentage applied to both entry and exit.
 - If stop and target barriers are both touched in one candle, stop loss takes priority.
+- Capital sizing: whole lots only, using entry premium × configured lot size; max lots capped by `Config.lots`.
 
-## Critical historical-data limitation
+## Important limitations before interpreting results
 
-The program selects one currently active option contract from the current Dhan scrip master and requests its candles over the selected date range in 30-day chunks. A particular option contract does not remain active for 3, 6, or 12 months. Dhan may therefore return only a partial period or no data for the older portion.
+- Dhan API access entitlement and returned coverage must be confirmed on the user's account. A successful HTTP response does not by itself prove every requested trading session is represented.
+- ATM-relative `ATM-2` means the absolute strike changes as spot changes. This models a rolling moneyness rule, not a fixed-strike strategy.
+- The API expiry selector is near weekly expiry. A different expiry rule (monthly, next, or far) will produce a different series and should be tested separately.
+- Fees are simplified and exclude the complete exchange, brokerage, STT, GST, stamp-duty and other statutory charge schedule.
+- The strategy's fills are candle-based assumptions; they do not model bid/ask spread, queue position, partial fills, latency or market impact.
+- Review the printed data coverage and the full trade log before treating any result as meaningful. No historical performance is guaranteed or validated by the unit tests.
 
-The program prints actual first/last candle timestamps and candle count. This is **not** a valid rolling-expiry 3/6/12-month options backtest unless historical contract/security-ID mapping is added for each date and an expiry-roll rule is defined. Do not compare periods as if they cover complete windows when the printed coverage does not.
+## Tests
 
-The capital input is a reporting denominator only; it does not model margin, lot affordability, or compounding. Fees are a simplified ₹40 per completed position and do not include the full exchange/statutory charge schedule.
+```bash
+pytest -q
+```
 
+Tests validate parsing, request parameters, 30-day chunking and deterministic strategy behavior using mocked data. They do not call Dhan or validate the user's live API entitlement.
