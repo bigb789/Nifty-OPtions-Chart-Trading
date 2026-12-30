@@ -145,8 +145,8 @@ class DhanClient:
             chunk_end = min(cursor + timedelta(days=30), final_date)
             body = {
                 "exchangeSegment": Config.option_exchange_segment,
-                "interval": int(interval),
-                "securityId": int(Config.underlying_security_id),
+                "interval": interval,
+                "securityId": str(Config.underlying_security_id),
                 "instrument": Config.option_instrument,
                 "expiryFlag": expiry_flag,
                 "expiryCode": expiry_code,
