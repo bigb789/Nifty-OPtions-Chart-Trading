@@ -3,6 +3,10 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
+from dotenv import load_dotenv
+
+
+load_dotenv()
 
 
 st.set_page_config(page_title="NIFTY ATM-100 Options Backtest", page_icon="📈", layout="wide")
