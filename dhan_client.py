@@ -118,7 +118,8 @@ class DhanClient:
 
     def fetch_rolling_options(self, start_dt, end_dt, interval=None,
                               expiry_flag="WEEK", expiry_code=1,
-                              strike="ATM-2", option_type="CE"):
+                              strike="ATM-2", option_type="CE",
+                              sleep_seconds=1.05):
         """Fetch rolling expired-option candles one trading day per request.
 
         Dhan documents toDate as non-inclusive. Each request therefore uses
@@ -211,7 +212,8 @@ class DhanClient:
                     chunks.append(frame.set_index("timestamp").sort_index())
 
                 # Stay below the documented one-request-per-second data limit.
-                time.sleep(1.05)
+                if sleep_seconds > 0:
+                    time.sleep(sleep_seconds)
 
             cursor += timedelta(days=1)
 
