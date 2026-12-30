@@ -104,7 +104,6 @@ def main():
 
     summary, trade_log = run_backtest(
         option_candles,
-        quantity=Config.lot_size * Config.lots,
         slippage_pct=slippage_pct,
         capital=capital,
     )
