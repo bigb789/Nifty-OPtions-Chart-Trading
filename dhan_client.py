@@ -146,7 +146,7 @@ class DhanClient:
             body = {
                 "exchangeSegment": Config.option_exchange_segment,
                 "interval": int(interval),
-                "securityId": str(Config.underlying_security_id),
+                "securityId": int(Config.underlying_security_id),
                 "instrument": Config.option_instrument,
                 "expiryFlag": expiry_flag,
                 "expiryCode": expiry_code,
