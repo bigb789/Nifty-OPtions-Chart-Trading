@@ -89,3 +89,89 @@ def test_capital_sizing_uses_whole_lots_and_skips_unaffordable_entries():
     poor_summary, poor_log = run_backtest(candles, slippage_pct=0.0, capital=100.0)
     assert poor_log.empty
     assert poor_summary["entries_skipped_insufficient_capital"] >= 0
+
+class FakeResponse:
+    status_code = 200
+    text = ""
+
+    def __init__(self, payload):
+        self.payload = payload
+
+    def json(self):
+        return self.payload
+
+
+class FakeSession:
+    def __init__(self, payload):
+        self.payload = payload
+        self.calls = []
+
+    def post(self, url, json, timeout):
+        self.calls.append((url, json, timeout))
+        return FakeResponse(self.payload)
+
+
+def test_fetch_rolling_options_parses_call_leg_and_uses_relative_strike():
+    from dhan_client import DhanClient
+
+    client = DhanClient.__new__(DhanClient)
+    client.session = FakeSession({
+        "status": "success",
+        "data": {
+            "ce": {
+                "timestamp": [1767000000, 1767000300],
+                "open": [100, 101], "high": [103, 104],
+                "low": [99, 100], "close": [102, 103],
+                "volume": [1000, 1100], "strike": [26000, 26000],
+                "spot": [26100, 26110],
+            },
+            "pe": None,
+        },
+    })
+    start = datetime(2026, 12, 1, tzinfo=ZoneInfo("Asia/Kolkata"))
+    end = datetime(2026, 12, 3, tzinfo=ZoneInfo("Asia/Kolkata"))
+    frame = client.fetch_rolling_options(
+        start, end, interval="5", expiry_flag="WEEK",
+        expiry_code=1, strike="ATM-2", option_type="CE",
+    )
+    assert len(frame) == 2
+    assert frame["strike"].tolist() == [26000, 26000]
+    assert frame["spot"].tolist() == [26100, 26110]
+    url, body, _ = client.session.calls[0]
+    assert url.endswith("/charts/rollingoption")
+    assert body["strike"] == "ATM-2"
+    assert body["expiryFlag"] == "WEEK"
+    assert body["expiryCode"] == 1
+    assert body["drvOptionType"] == "CALL"
+
+
+def test_fetch_rolling_options_splits_ranges_into_max_30_day_requests():
+    from dhan_client import DhanClient
+
+    client = DhanClient.__new__(DhanClient)
+    client.session = FakeSession({
+        "status": "success",
+        "data": {"ce": {
+            "timestamp": [1767000000], "open": [100], "high": [101],
+            "low": [99], "close": [100], "volume": [1],
+            "strike": [26000], "spot": [26100],
+        }, "pe": None},
+    })
+    start = datetime(2026, 1, 1, tzinfo=ZoneInfo("Asia/Kolkata"))
+    end = datetime(2026, 3, 5, tzinfo=ZoneInfo("Asia/Kolkata"))
+    client.fetch_rolling_options(start, end, strike="ATM-2")
+    assert len(client.session.calls) == 3
+    assert client.session.calls[0][1]["fromDate"] == "2026-01-01"
+    assert client.session.calls[0][1]["toDate"] == "2026-01-31"
+    assert client.session.calls[-1][1]["toDate"] == "2026-03-05"
+
+
+def test_fetch_rolling_options_rejects_invalid_expiry_code():
+    from dhan_client import DhanClient
+
+    client = DhanClient.__new__(DhanClient)
+    client.session = FakeSession({})
+    start = datetime(2026, 1, 1, tzinfo=ZoneInfo("Asia/Kolkata"))
+    end = datetime(2026, 1, 2, tzinfo=ZoneInfo("Asia/Kolkata"))
+    with pytest.raises(ValueError):
+        client.fetch_rolling_options(start, end, expiry_code=0)
