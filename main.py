@@ -1,5 +1,5 @@
-"""Run a NIFTY rolling-expiry options backtest using Dhan's expired-options API."""
-from datetime import datetime, timedelta
+"""Run a Dhan rolling-options backtest with strike-boundary safeguards."""
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from config import NiftyBacktestConfig as Config
@@ -8,7 +8,6 @@ from strategy import run_backtest
 
 
 def subtract_months(value, months):
-    """Calendar-month subtraction without a third-party date dependency."""
     import calendar
     month_index = value.month - 1 - months
     year = value.year + month_index // 12
@@ -28,7 +27,7 @@ def ask_choice():
         choice = input("Choose 1-4 [1]: ").strip() or "1"
         if choice in mapping:
             return mapping[choice]
-        print("Please enter 1, 2, 3, or 4.")
+        print("Please enter 1-4.")
 
 
 def ask_float(label, default, minimum=0.0, maximum=None):
@@ -51,17 +50,13 @@ def main():
                              minimum=0.0, maximum=20.0)
     capital = ask_float("Backtest capital in INR", 100000.0, minimum=1.0)
 
-    # Dhan's rolling-options endpoint treats toDate as non-inclusive.
-    # Use today's date (not tomorrow) to avoid sending a future end date.
     end_dt = datetime.now(ZoneInfo("Asia/Kolkata"))
     start_dt = subtract_months(end_dt, months)
     end_exclusive = end_dt.replace(hour=0, minute=0, second=0, microsecond=0)
 
-    # ATM-2 means two NIFTY strikes below the contemporaneous ATM (normally
-    # 100 index points); unlike a fixed strike, it rolls with spot and expiry.
     rolling_strike = "ATM-2"
     expiry_flag = "WEEK"
-    expiry_code = 1  # Dhan rolling-options API: 1=near, 2=next, 3=far.
+    expiry_code = 1
     option_type = Config.option_type
 
     print(f"\nFetching {months}-month NIFTY rolling options history...")
@@ -78,13 +73,9 @@ def main():
 
     client = DhanClient(Config.access_token)
     candles = client.fetch_rolling_options(
-        start_dt,
-        end_exclusive,
-        interval=Config.interval_minutes,
-        expiry_flag=expiry_flag,
-        expiry_code=expiry_code,
-        strike=rolling_strike,
-        option_type=option_type,
+        start_dt, end_exclusive, interval=Config.interval_minutes,
+        expiry_flag=expiry_flag, expiry_code=expiry_code,
+        strike=rolling_strike, option_type=option_type,
     )
 
     coverage = {
@@ -92,16 +83,21 @@ def main():
         "last_candle": str(candles.index.max()),
         "candles": int(len(candles)),
     }
-    if "strike" in candles and candles["strike"].notna().any():
-        coverage["historical_strikes"] = sorted(
-            int(value) for value in candles["strike"].dropna().unique()
+    if "strike" in candles.columns:
+        known = candles["strike"].dropna()
+        coverage["strike_values"] = sorted(float(x) for x in known.unique())
+        coverage["known_strike_candles"] = int(known.size)
+        coverage["unknown_strike_candles"] = int(candles["strike"].isna().sum())
+        coverage["strike_change_count"] = int(
+            (candles["strike"].ne(candles["strike"].shift())
+             & candles["strike"].notna() & candles["strike"].shift().notna()).sum()
         )
+    else:
+        coverage["strike_values"] = "not supplied by Dhan"
     print("Actual candle coverage:", coverage)
 
     summary, trade_log = run_backtest(
-        candles,
-        slippage_pct=slippage_pct,
-        capital=capital,
+        candles, slippage_pct=slippage_pct, capital=capital
     )
     print("\nBACKTEST SUMMARY")
     print(summary)
@@ -111,16 +107,19 @@ def main():
     else:
         print(trade_log.to_string(index=False))
 
-    print("\nDATA / MODEL NOTES")
+    print("\nDATA / MODEL LIMITATIONS")
     print(
-        "This run uses Dhan's rolling expired-options series: ATM-2 is recalculated "
-        "relative to spot and the near weekly expiry is selected through the API. "
-        "The returned OHLC series is continuous by rolling strike/expiry, not one "
-        "fixed absolute-strike contract. Confirm Dhan data entitlement and inspect "
-        "the printed coverage before interpreting results. The backtest still "
-        "models one continuous option-price series; it does not simulate actual "
-        "expiry-day settlement, contract-specific lot-size changes, or every "
-        "exchange charge."
+        "EMA values and crossover signals reset at each observed strike change. "
+        "Open positions close at the previous candle close when the observed "
+        "strike changes, and entries are blocked on unknown-strike candles. "
+        "This reduces contamination from visible strike rolls. Dhan's rolling "
+        "response does not expose a verified historical expiry/contract ID for "
+        "every candle, so expiry changes without a strike change cannot be "
+        "detected. This remains a rolling-series approximation, not a "
+        "contract-accurate historical execution simulation. It does not model "
+        "expiry settlement, historical lot-size changes, bid/ask spreads, or "
+        "every exchange charge. Do not interpret this as validated live "
+        "strategy performance."
     )
 
 
