@@ -162,9 +162,12 @@ class DhanClient:
                 timeout=Config.request_timeout_seconds,
             )
             if response.status_code >= 400:
+                # Safe diagnostics: include the exact request payload, but never
+                # include request headers or the access token.
                 raise DhanDataError(
-                    f"Dhan rolling-options API HTTP {response.status_code}: "
-                    f"{response.text[:1000]}"
+                    f"Dhan rolling-options API HTTP {response.status_code}. "
+                    f"Safe request body: {body}. "
+                    f"Response: {response.text[:1000]}"
                 )
             try:
                 payload = response.json()
