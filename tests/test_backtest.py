@@ -133,6 +133,7 @@ def test_fetch_rolling_options_parses_call_leg_and_uses_relative_strike():
     frame = client.fetch_rolling_options(
         start, end, interval="5", expiry_flag="WEEK",
         expiry_code=1, strike="ATM-2", option_type="CE",
+        sleep_seconds=0,
     )
     assert len(frame) == 2
     assert frame["strike"].tolist() == [26000, 26000]
@@ -145,7 +146,7 @@ def test_fetch_rolling_options_parses_call_leg_and_uses_relative_strike():
     assert body["drvOptionType"] == "CALL"
 
 
-def test_fetch_rolling_options_splits_ranges_into_max_30_day_requests():
+def test_fetch_rolling_options_uses_one_trading_day_and_exclusive_end_date():
     from dhan_client import DhanClient
 
     client = DhanClient.__new__(DhanClient)
@@ -157,13 +158,19 @@ def test_fetch_rolling_options_splits_ranges_into_max_30_day_requests():
             "strike": [26000], "spot": [26100],
         }, "pe": None},
     })
-    start = datetime(2026, 1, 1, tzinfo=ZoneInfo("Asia/Kolkata"))
-    end = datetime(2026, 3, 5, tzinfo=ZoneInfo("Asia/Kolkata"))
-    client.fetch_rolling_options(start, end, strike="ATM-2")
+    start = datetime(2026, 1, 5, tzinfo=ZoneInfo("Asia/Kolkata"))  # Monday
+    end = datetime(2026, 1, 8, tzinfo=ZoneInfo("Asia/Kolkata"))    # Thursday, exclusive
+    client.fetch_rolling_options(start, end, strike="ATM-2", sleep_seconds=0)
     assert len(client.session.calls) == 3
-    assert client.session.calls[0][1]["fromDate"] == "2026-01-01"
-    assert client.session.calls[0][1]["toDate"] == "2026-01-31"
-    assert client.session.calls[-1][1]["toDate"] == "2026-03-05"
+    assert client.session.calls[0][1]["fromDate"] == "2026-01-05"
+    assert client.session.calls[0][1]["toDate"] == "2026-01-06"
+    assert client.session.calls[1][1]["fromDate"] == "2026-01-06"
+    assert client.session.calls[1][1]["toDate"] == "2026-01-07"
+    assert client.session.calls[2][1]["fromDate"] == "2026-01-07"
+    assert client.session.calls[2][1]["toDate"] == "2026-01-08"
+    assert client.session.calls[0][1]["securityId"] == 13
+    assert client.session.calls[0][1]["expiryCode"] == 1
+    assert client.session.calls[0][1]["interval"] == 5
 
 
 def test_fetch_rolling_options_rejects_invalid_expiry_code():
@@ -174,4 +181,4 @@ def test_fetch_rolling_options_rejects_invalid_expiry_code():
     start = datetime(2026, 1, 1, tzinfo=ZoneInfo("Asia/Kolkata"))
     end = datetime(2026, 1, 2, tzinfo=ZoneInfo("Asia/Kolkata"))
     with pytest.raises(ValueError):
-        client.fetch_rolling_options(start, end, expiry_code=0)
+        client.fetch_rolling_options(start, end, expiry_code=0, sleep_seconds=0)
