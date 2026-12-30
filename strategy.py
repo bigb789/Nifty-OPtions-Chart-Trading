@@ -56,7 +56,9 @@ def run_backtest(candles, quantity=None, slippage_pct=0.0, capital=100000.0):
 
         if position is not None:
             old_peak = position["peak"]
-            stop_level = _ratcheted_stop(position["entry"], old_peak)
+            # Stops and peaks use raw market prices; entry/exit fills include
+            # slippage only for realised P&L. Do not mix the two price bases.
+            stop_level = _ratcheted_stop(position["entry_market"], old_peak)
             ttp_level = old_peak - Config.tp_trail_pts
             reason, fill = None, None
             if float(row["low"]) <= stop_level:
@@ -73,7 +75,7 @@ def run_backtest(candles, quantity=None, slippage_pct=0.0, capital=100000.0):
                 position = None
             else:
                 position["peak"] = max(old_peak, float(row["high"]))
-                if float(row["high"]) >= position["entry"] + Config.tp_arm_pts:
+                if float(row["high"]) >= position["entry_market"] + Config.tp_arm_pts:
                     position["tp_armed"] = True
 
         if position is None and bool(previous["cross_up"]) and Config.entry_time <= timestamp.time() < Config.eod_exit_time:
@@ -98,7 +100,8 @@ def run_backtest(candles, quantity=None, slippage_pct=0.0, capital=100000.0):
                 required_capital = entry_fill * qty
 
             peak_capital_deployed = max(peak_capital_deployed, required_capital)
-            position = {"entry_time": timestamp, "entry": entry_fill, "peak": raw_entry,
+            position = {"entry_time": timestamp, "entry": entry_fill,
+                        "entry_market": raw_entry, "peak": raw_entry,
                         "tp_armed": False, "quantity": qty}
 
         previous_day = session_day
