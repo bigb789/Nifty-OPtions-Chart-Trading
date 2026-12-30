@@ -51,11 +51,11 @@ def main():
                              minimum=0.0, maximum=20.0)
     capital = ask_float("Backtest capital in INR", 100000.0, minimum=1.0)
 
-    # Dhan's rolling-options endpoint accepts date-only ranges with an exclusive
-    # toDate. Add one day so today's available candles are not excluded.
+    # Dhan's rolling-options endpoint treats toDate as non-inclusive.
+    # Use today's date (not tomorrow) to avoid sending a future end date.
     end_dt = datetime.now(ZoneInfo("Asia/Kolkata"))
     start_dt = subtract_months(end_dt, months)
-    end_exclusive = end_dt + timedelta(days=1)
+    end_exclusive = end_dt.replace(hour=0, minute=0, second=0, microsecond=0)
 
     # ATM-2 means two NIFTY strikes below the contemporaneous ATM (normally
     # 100 index points); unlike a fixed strike, it rolls with spot and expiry.
