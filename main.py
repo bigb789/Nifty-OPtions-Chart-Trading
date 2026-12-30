@@ -1,4 +1,4 @@
-"""Run period-selectable NIFTY ATM-100 historical options backtests. No orders are placed."""
+"""Run a NIFTY rolling-expiry options backtest using Dhan's expired-options API."""
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -51,59 +51,55 @@ def main():
                              minimum=0.0, maximum=20.0)
     capital = ask_float("Backtest capital in INR", 100000.0, minimum=1.0)
 
-    client = DhanClient(Config.access_token)
+    # Dhan's rolling-options endpoint accepts date-only ranges with an exclusive
+    # toDate. Add one day so today's available candles are not excluded.
     end_dt = datetime.now(ZoneInfo("Asia/Kolkata"))
     start_dt = subtract_months(end_dt, months)
+    end_exclusive = end_dt + timedelta(days=1)
 
-    print(f"\nFetching {months}-month NIFTY spot history...")
-    spot = client.fetch_intraday(
-        Config.underlying_security_id,
-        Config.underlying_exchange_segment,
-        "INDEX",
-        start_dt,
-        end_dt,
-        interval=Config.interval_minutes,
-    )
-    latest_spot = float(spot["close"].dropna().iloc[-1])
-    atm = int(round(latest_spot / Config.strike_step_points)
-              * Config.strike_step_points)
-    selected_strike = atm - Config.strike_offset_points
+    # ATM-2 means two NIFTY strikes below the contemporaneous ATM (normally
+    # 100 index points); unlike a fixed strike, it rolls with spot and expiry.
+    rolling_strike = "ATM-2"
+    expiry_flag = "WEEK"
+    expiry_code = 1  # Dhan rolling-options API: 1=near, 2=next, 3=far.
+    option_type = Config.option_type
 
-    master = client.fetch_scrip_master()
-    contract = client.select_option_contract(
-        master, selected_strike, Config.option_type, as_of=end_dt.date()
-    )
-
-    print("Selected contract:", {
-        "underlying": "NIFTY 50",
-        "latest_spot": round(latest_spot, 2),
-        "rounded_atm": atm,
-        "selected_strike": selected_strike,
-        "option_type": Config.option_type,
-        "security_id": contract["security_id"],
-        "expiry": str(contract["expiry"].date()),
-        "quantity": Config.lot_size * Config.lots,
+    print(f"\nFetching {months}-month NIFTY rolling options history...")
+    print({
+        "underlying_security_id": Config.underlying_security_id,
+        "expiry_type": expiry_flag,
+        "expiry_selection": "near",
+        "rolling_strike": rolling_strike,
+        "option_type": option_type,
+        "interval_minutes": Config.interval_minutes,
         "capital_inr": capital,
         "slippage_pct_each_side": slippage_pct,
     })
 
-    print(f"Fetching {months}-month option candles in 30-day chunks...")
-    option_candles = client.fetch_intraday(
-        contract["security_id"],
-        Config.option_exchange_segment,
-        Config.option_instrument,
+    client = DhanClient(Config.access_token)
+    candles = client.fetch_rolling_options(
         start_dt,
-        end_dt,
+        end_exclusive,
         interval=Config.interval_minutes,
+        expiry_flag=expiry_flag,
+        expiry_code=expiry_code,
+        strike=rolling_strike,
+        option_type=option_type,
     )
-    print("Actual candle coverage:", {
-        "first_candle": str(option_candles.index.min()),
-        "last_candle": str(option_candles.index.max()),
-        "candles": int(len(option_candles)),
-    })
+
+    coverage = {
+        "first_candle": str(candles.index.min()),
+        "last_candle": str(candles.index.max()),
+        "candles": int(len(candles)),
+    }
+    if "strike" in candles and candles["strike"].notna().any():
+        coverage["historical_strikes"] = sorted(
+            int(value) for value in candles["strike"].dropna().unique()
+        )
+    print("Actual candle coverage:", coverage)
 
     summary, trade_log = run_backtest(
-        option_candles,
+        candles,
         slippage_pct=slippage_pct,
         capital=capital,
     )
@@ -115,14 +111,16 @@ def main():
     else:
         print(trade_log.to_string(index=False))
 
-    print("\nDATA COVERAGE WARNING")
+    print("\nDATA / MODEL NOTES")
     print(
-        "This run uses one currently selected option securityId. If the contract "
-        "expired or was listed partway through the selected period, the actual "
-        "option candle coverage may be shorter than the requested period. "
-        "Do not interpret missing history as a complete 3/6/12-month rolling "
-        "options backtest. Full rolling-expiry history needs historical contract "
-        "mapping and an expiry-roll rule."
+        "This run uses Dhan's rolling expired-options series: ATM-2 is recalculated "
+        "relative to spot and the near weekly expiry is selected through the API. "
+        "The returned OHLC series is continuous by rolling strike/expiry, not one "
+        "fixed absolute-strike contract. Confirm Dhan data entitlement and inspect "
+        "the printed coverage before interpreting results. The backtest still "
+        "models one continuous option-price series; it does not simulate actual "
+        "expiry-day settlement, contract-specific lot-size changes, or every "
+        "exchange charge."
     )
 
 
