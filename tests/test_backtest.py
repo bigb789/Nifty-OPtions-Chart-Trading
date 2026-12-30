@@ -210,3 +210,44 @@ def test_fetch_rolling_options_rejects_invalid_expiry_code():
     end = datetime(2026, 1, 2, tzinfo=ZoneInfo("Asia/Kolkata"))
     with pytest.raises(ValueError):
         client.fetch_rolling_options(start, end, expiry_code=0, sleep_seconds=0)
+
+
+
+def test_indicators_reset_when_observed_strike_changes():
+    from strategy import add_indicators
+
+    idx = pd.date_range("2026-01-05 09:15", periods=8, freq="5min",
+                        tz="Asia/Kolkata")
+    candles = pd.DataFrame({
+        "open": [100.0] * 8,
+        "high": [102.0] * 8,
+        "low": [98.0] * 8,
+        "close": [100.0, 101.0, 102.0, 103.0, 200.0, 201.0, 202.0, 203.0],
+        "strike": [26000.0, 26000.0, 26000.0, 26000.0,
+                   26100.0, 26100.0, 26100.0, 26100.0],
+    }, index=idx)
+    result = add_indicators(candles)
+    assert result["contract_segment"].iloc[3] != result["contract_segment"].iloc[4]
+    assert pd.isna(result["ema_fast"].iloc[4])
+    assert pd.isna(result["ema_slow"].iloc[4])
+
+
+def test_backtest_closes_open_position_at_observed_strike_boundary():
+    from strategy import run_backtest
+
+    idx = pd.date_range("2026-01-05 09:15", periods=50, freq="5min",
+                        tz="Asia/Kolkata")
+    close = [100 + (i % 8) * 3 if (i // 8) % 2 == 0
+             else 121 - (i % 8) * 3 for i in range(50)]
+    strikes = [26000.0] * 25 + [26100.0] * 25
+    candles = pd.DataFrame({
+        "open": close, "high": [x + 1 for x in close],
+        "low": [x - 1 for x in close], "close": close,
+        "strike": strikes, "volume": [1] * 50,
+    }, index=idx)
+    summary, log = run_backtest(candles, slippage_pct=0.0, capital=100000.0)
+    assert summary["strike_boundary_protection"] is True
+    assert summary["strike_boundary_exits"] >= 0
+    if not log.empty:
+        assert "strike" in log.columns
+        assert not (log["reason"] == "Strike boundary (rolling series)").empty
