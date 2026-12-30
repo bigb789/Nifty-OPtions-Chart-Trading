@@ -1,32 +1,50 @@
-# NIFTY ATM-100 Options Backtest Dashboard
+# NIFTY ATM-100 Options Backtest (DhanHQ v2)
 
-Streamlit Community Cloud entry point: `app.py` (repository root).
+This repository contains a **historical-data-only** backtest. It does not submit, modify, or cancel orders and contains no order-placement calls.
 
-## Run locally
+## Project modules
+
+- `config.py` — strategy parameters and the Dhan access-token placeholder.
+- `dhan_client.py` — read-only scrip-master and intraday-candle retrieval.
+- `strategy.py` — EMA 9/21 entries, initial/trailing stop, trailing take-profit, EMA exit, and EOD exit.
+- `main.py` — orchestration and printed summary/trade log.
+
+## Setup
+
+Install dependencies:
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-streamlit run app.py
+pip install requests pandas
 ```
 
-## Trade data
+Set `NiftyBacktestConfig.access_token` in `config.py` to your Dhan access token. The placeholder is intentionally empty. Do not commit a real token to a public repository. For a private deployment, inject the token through your platform's supported secret mechanism and adapt the configuration loader without adding it to source control.
 
-Upload a completed backtest CSV in the app. Required columns: `date`, `symbol`, `side` (`BUY` or `SELL`), `entry_price`, `exit_price`, and `quantity`. Optional columns: `pnl` and `exit_reason`. If `pnl` is omitted, it is calculated from entry/exit prices, quantity, and side. A local `data/trades.csv` is also loaded automatically when present; the `data/` directory is intentionally git-ignored.
+Run:
 
-The dashboard reports net P&L, trade count, win rate, profit factor, maximum drawdown, equity curve, drawdown chart, exit-reason breakdown, and a downloadable processed `trades.csv`.
-
-## Dhan token
-
-Set `DHAN_ACCESS_TOKEN` as an environment variable locally, or add it under Streamlit Community Cloud app Settings → Secrets:
-
-```toml
-DHAN_ACCESS_TOKEN = "your-token"
+```bash
+python main.py
 ```
 
-The token is read from the environment first and then from `st.secrets`. Never commit `.env` or Streamlit secrets.
+## Contract selection
 
-## Important scope note
+The program fetches the NIFTY 50 index candles from Dhan (`IDX_I`, security ID `13`), rounds the latest spot to the nearest 50, subtracts 100 points, then resolves the nearest non-expired NIFTY `OPTIDX` contract of the configured `CE` or `PE` type from Dhan's scrip master CSV.
 
-This repository was empty when inspected. This commit adds a deployable dashboard shell, not a Dhan historical-data adapter or an options backtest strategy. The dashboard cannot produce authentic NIFTY ATM-100 results until a completed trade log is supplied or the backtest engine is added.
+The configured lot quantity defaults to 65 units (one lot). The actual master lot size is printed for verification; adjust `lot_size` if the exchange lot size changes.
+
+## Data-history limitation
+
+Dhan's intraday chart API documents data for active instruments. The selected option contract is resolved from the **current** scrip master and may have been listed only recently or expire before the 90-day window ends. Therefore a single currently selected option security ID may return fewer than 90 days of candles. This implementation reports an API/no-data error rather than fabricating history. A true 90-day rolling-contract options backtest requires historical contract/security-ID mapping for each trading date and a defined expiry-roll rule.
+
+The API request window is split into 30-day chunks, with a 5-minute interval by default.
+
+## Execution assumptions
+
+- Entry signal: EMA 9 crosses above EMA 21 on candle close; entry at the next candle open.
+- Exit checks use candle OHLC. If stop and target barriers are both touched in one candle, stop loss takes priority.
+- Trailing levels are calculated from highs known before the current candle to avoid same-candle look-ahead.
+- Slippage of 1 point is applied to trailing SL and trailing TP exits only.
+- Fee of ₹40 is deducted per completed trade.
+- No position is carried overnight; EOD exit is at/after 15:20 IST.
+- Net P&L = (exit price − entry price) × quantity − fee.
+
+This is a research backtest, not a prediction of future returns. Validate candle timestamps, contract history, brokerage/taxes, and fill assumptions before relying on results.
