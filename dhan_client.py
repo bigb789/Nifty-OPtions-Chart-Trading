@@ -195,11 +195,21 @@ class DhanClient:
                             "Dhan rolling-options response arrays have inconsistent lengths: "
                             + str(lengths)
                         )
-                    frame = pd.DataFrame({
+                    row_count = lengths["timestamp"]
+                    columns = {
                         key: leg.get(key, []) for key in
-                        ("timestamp", "open", "high", "low", "close", "volume", "strike", "spot")
-                        if leg.get(key) is not None
-                    })
+                        ("timestamp", "open", "high", "low", "close")
+                    }
+                    # Dhan may omit optional series or return fewer values for
+                    # volume/strike/spot. Align them to timestamp rows instead
+                    # of letting pandas fail with "All arrays must be same length".
+                    for key in ("volume", "strike", "spot"):
+                        values = leg.get(key)
+                        if values is not None:
+                            values = list(values)
+                            columns[key] = (values[:row_count]
+                                            + [None] * max(0, row_count - len(values)))
+                    frame = pd.DataFrame(columns)
                     frame["timestamp"] = pd.to_datetime(
                         pd.to_numeric(frame["timestamp"]), unit="s", utc=True
                     ).dt.tz_convert("Asia/Kolkata")
