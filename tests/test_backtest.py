@@ -173,6 +173,34 @@ def test_fetch_rolling_options_uses_one_trading_day_and_exclusive_end_date():
     assert client.session.calls[0][1]["interval"] == 5
 
 
+
+def test_fetch_rolling_options_handles_short_optional_arrays():
+    from dhan_client import DhanClient
+
+    client = DhanClient.__new__(DhanClient)
+    client.session = FakeSession({
+        "status": "success",
+        "data": {"ce": {
+            "timestamp": [1767000000, 1767000300],
+            "open": [100, 101], "high": [103, 104],
+            "low": [99, 100], "close": [102, 103],
+            "volume": [1000],
+            "strike": [26000, 26000],
+            "spot": [26100],
+        }, "pe": None},
+    })
+    start = datetime(2026, 12, 1, tzinfo=ZoneInfo("Asia/Kolkata"))
+    end = datetime(2026, 12, 2, tzinfo=ZoneInfo("Asia/Kolkata"))
+    frame = client.fetch_rolling_options(
+        start, end, strike="ATM-2", sleep_seconds=0
+    )
+    assert len(frame) == 2
+    assert frame["volume"].iloc[0] == 1000
+    assert pd.isna(frame["volume"].iloc[1])
+    assert frame["spot"].iloc[0] == 26100
+    assert pd.isna(frame["spot"].iloc[1])
+
+
 def test_fetch_rolling_options_rejects_invalid_expiry_code():
     from dhan_client import DhanClient
 
