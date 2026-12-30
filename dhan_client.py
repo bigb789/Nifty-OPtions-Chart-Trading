@@ -33,7 +33,8 @@ class DhanClient:
         required = {
             "SEM_EXM_EXCH_ID", "SEM_SEGMENT", "SEM_SMST_SECURITY_ID",
             "SEM_INSTRUMENT_NAME", "SEM_EXPIRY_DATE", "SEM_STRIKE_PRICE",
-            "SEM_OPTION_TYPE", "SEM_LOT_UNITS", "SM_SYMBOL_NAME",
+            "SEM_OPTION_TYPE", "SEM_LOT_UNITS", "SEM_TRADING_SYMBOL",
+            "SEM_CUSTOM_SYMBOL",
         }
         missing = required.difference(master.columns)
         if missing:
@@ -122,11 +123,19 @@ class DhanClient:
         data["expiry"] = pd.to_datetime(data["SEM_EXPIRY_DATE"], errors="coerce")
         data["strike"] = pd.to_numeric(data["SEM_STRIKE_PRICE"], errors="coerce")
         data["lot_units"] = pd.to_numeric(data["SEM_LOT_UNITS"], errors="coerce")
+        # For NSE index options, SM_SYMBOL_NAME may be blank. Use the
+        # documented trading/custom symbol columns to identify NIFTY instead.
+        trading_symbol = data["SEM_TRADING_SYMBOL"].fillna("").astype(str).str.upper()
+        custom_symbol = data["SEM_CUSTOM_SYMBOL"].fillna("").astype(str).str.upper()
+        is_nifty = (
+            trading_symbol.str.startswith("NIFTY")
+            | custom_symbol.str.startswith("NIFTY")
+        )
         matches = data[
             (data["SEM_EXM_EXCH_ID"].astype(str).str.upper() == "NSE")
             & (data["SEM_SEGMENT"].astype(str).str.upper() == "D")
             & (data["SEM_INSTRUMENT_NAME"].astype(str).str.upper() == "OPTIDX")
-            & (data["SM_SYMBOL_NAME"].astype(str).str.upper() == "NIFTY")
+            & is_nifty
             & (data["SEM_OPTION_TYPE"].astype(str).str.upper() == option_type)
             & (data["strike"].sub(float(strike)).abs() < 0.001)
             & (data["expiry"].dt.normalize() >= as_of)
