@@ -1,6 +1,7 @@
 """Run a Dhan rolling-options backtest with strike-boundary safeguards."""
 from datetime import datetime
 from zoneinfo import ZoneInfo
+import json
 
 from config import NiftyBacktestConfig as Config
 from dhan_client import DhanClient
@@ -106,6 +107,19 @@ def main():
         print("No qualifying trades in the downloaded candle history.")
     else:
         print(trade_log.to_string(index=False))
+
+    # Persist the latest completed backtest for the Streamlit dashboard.
+    with open("backtest_summary.json", "w", encoding="utf-8") as output:
+        json.dump({"summary": summary, "coverage": coverage, "settings": {
+            "period_months": months, "slippage_pct_each_side": slippage_pct,
+            "capital_inr": capital, "rolling_strike": rolling_strike,
+            "expiry_flag": expiry_flag, "expiry_code": expiry_code,
+            "option_type": option_type, "interval_minutes": Config.interval_minutes,
+            "fast_ema": Config.fast_ema, "slow_ema": Config.slow_ema,
+        }}, output, indent=2, default=str)
+    trade_log.to_csv("backtest_trades.csv", index=False)
+    candles.to_csv("backtest_candles.csv")
+    print("\\nSaved dashboard files: backtest_summary.json, backtest_trades.csv, backtest_candles.csv")
 
     print("\nDATA / MODEL LIMITATIONS")
     print(
