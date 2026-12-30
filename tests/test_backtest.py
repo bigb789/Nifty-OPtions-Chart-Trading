@@ -250,4 +250,6 @@ def test_backtest_closes_open_position_at_observed_strike_boundary():
     assert summary["strike_boundary_exits"] >= 0
     if not log.empty:
         assert "strike" in log.columns
-        assert not (log["reason"] == "Strike boundary (rolling series)").empty
+        assert summary["strike_boundary_exits"] == int(
+            (log["reason"] == "Strike boundary (rolling series)").sum()
+        )
