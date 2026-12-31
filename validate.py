@@ -1,0 +1,174 @@
+"""Data-quality checks and two-stage parity runner for fixed-contract options data."""
+from datetime import time
+import argparse
+import json
+
+import pandas as pd
+
+from config import NiftyBacktestConfig as Config
+from data_provider import StoloOptionProvider
+from strategy import run_dual_backtest
+
+
+def _as_ist(value):
+    ts = pd.Timestamp(value)
+    return ts.tz_localize("Asia/Kolkata") if ts.tzinfo is None else ts.tz_convert("Asia/Kolkata")
+
+
+def validate_candles(frame, interval_minutes=5):
+    """Return explicit duplicate, metadata, session-gap and schema findings."""
+    required = {
+        "timestamp", "open", "high", "low", "close", "volume",
+        "contract_id", "expiry", "strike", "option_type",
+    }
+    missing_columns = sorted(required.difference(frame.columns))
+    if missing_columns:
+        return {"valid": False, "missing_columns": missing_columns,
+                "duplicate_timestamps": [], "missing_session_bars": [],
+                "metadata_issues": ["Canonical columns missing."]}
+    timestamps = pd.to_datetime(frame["timestamp"], errors="coerce")
+    if timestamps.dt.tz is None:
+        timezone_ok = False
+    else:
+        timezone_ok = str(timestamps.dt.tz) in ("Asia/Kolkata", "Asia/Calcutta")
+    duplicates = timestamps[timestamps.duplicated(keep=False)].astype(str).tolist()
+    metadata_issues = []
+    for column in ("contract_id", "expiry", "strike", "option_type"):
+        if frame[column].isna().any():
+            metadata_issues.append(f"{column} contains missing values.")
+    if not timezone_ok:
+        metadata_issues.append("timestamp must be timezone-aware IST.")
+
+    data = frame.copy()
+    data["_ts"] = timestamps
+    data = data.dropna(subset=["_ts"]).sort_values("_ts")
+    expected = pd.Timedelta(minutes=int(interval_minutes))
+    gaps = []
+    # Check missing bars only between first and last observed bars on each date.
+    for day, group in data.groupby(data["_ts"].dt.date):
+        observed = set(group["_ts"].tolist())
+        if not observed:
+            continue
+        first, last = min(observed), max(observed)
+        session_start = first.normalize() + pd.Timedelta(hours=9, minutes=15)
+        session_end = first.normalize() + pd.Timedelta(hours=15, minutes=30)
+        cursor = max(first, session_start)
+        final = min(last, session_end)
+        while cursor <= final:
+            if cursor not in observed:
+                gaps.append(str(cursor))
+            cursor += expected
+    return {
+        "valid": not missing_columns and not duplicates and not metadata_issues and not gaps,
+        "missing_columns": missing_columns,
+        "duplicate_timestamps": duplicates,
+        "missing_session_bars": gaps,
+        "metadata_issues": metadata_issues,
+    }
+
+
+def validate_trade_continuity(trades, candles_by_side):
+    """Check each simulated trade against its side's contract candles."""
+    findings = []
+    if trades.empty:
+        return findings
+    for number, trade in trades.reset_index(drop=True).iterrows():
+        side = trade["option_type"]
+        candles = candles_by_side[side]
+        start, end = _as_ist(trade["entry_time"]), _as_ist(trade["exit_time"])
+        window = candles[(candles["timestamp"] >= start) & (candles["timestamp"] <= end)]
+        issues = []
+        if window.empty:
+            issues.append("no candles in trade window")
+        else:
+            ids = window["contract_id"].dropna().astype(str).unique()
+            strikes = pd.to_numeric(window["strike"], errors="coerce").dropna().unique()
+            expiries = window["expiry"].dropna().astype(str).unique()
+            if len(ids) != 1:
+                issues.append(f"contract_id continuity failed: {ids.tolist()}")
+            if len(strikes) != 1 or (pd.notna(trade.get("strike")) and
+                                     len(strikes) == 1 and float(strikes[0]) != float(trade["strike"])):
+                issues.append(f"strike continuity failed: {strikes.tolist()}")
+            if len(expiries) != 1:
+                issues.append(f"expiry continuity failed: {expiries.tolist()}")
+            times = set(pd.to_datetime(window["timestamp"]).tolist())
+            cursor = start
+            step = pd.Timedelta(minutes=int(Config.interval_minutes))
+            while cursor <= end:
+                if cursor.time() >= time(9, 15) and cursor.time() <= time(15, 30) and cursor not in times:
+                    issues.append(f"missing in-trade candle: {cursor}")
+                cursor += step
+        if issues:
+            findings.append({"trade_number": number + 1, "issues": issues})
+    return findings
+
+
+def run_two_stage_parity(ce, pe, index, capital, realistic_slippage_pct,
+                         round_trip_fees=0.0):
+    """Run identical strategy rules with zero costs, then realistic costs.
+
+    round_trip_fees is the configurable aggregate brokerage/STT/exchange/other
+    charges per completed trade. The existing engine exposes a flat per-trade
+    fee, so this is mapped to Config.fee_per_trade without changing strategy.py.
+    """
+    original_fee = Config.fee_per_trade
+    results = {}
+    try:
+        Config.fee_per_trade = 0.0
+        results["stage_1_zero_cost"] = run_dual_backtest(
+            ce, pe, slippage_pct=0.0, capital=capital, index_candles=index
+        )
+        Config.fee_per_trade = float(round_trip_fees)
+        results["stage_2_realistic_cost"] = run_dual_backtest(
+            ce, pe, slippage_pct=float(realistic_slippage_pct),
+            capital=capital, index_candles=index
+        )
+    finally:
+        Config.fee_per_trade = original_fee
+    return results
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Validate fixed-contract Stolo CSV candles and run two-stage parity."
+    )
+    parser.add_argument("--csv", required=True, help="Local canonical options CSV export.")
+    parser.add_argument("--index-csv", required=True, help="NIFTY index CSV with timestamp/OHLC.")
+    parser.add_argument("--expiry", required=True, help="Expiry date YYYY-MM-DD.")
+    parser.add_argument("--strike", required=True, type=float)
+    parser.add_argument("--start", required=True)
+    parser.add_argument("--end", required=True)
+    parser.add_argument("--capital", type=float, default=45000.0)
+    parser.add_argument("--slippage-pct", type=float, default=0.5)
+    parser.add_argument("--round-trip-fees", type=float, default=40.0)
+    args = parser.parse_args()
+
+    provider = StoloOptionProvider(args.csv)
+    start, end = _as_ist(args.start), _as_ist(args.end)
+    ce = provider.get_contract_candles("NIFTY", args.expiry, args.strike, "CE",
+                                       Config.interval_minutes, start, end)
+    pe = provider.get_contract_candles("NIFTY", args.expiry, args.strike, "PE",
+                                       Config.interval_minutes, start, end)
+    index = pd.read_csv(args.index_csv)
+    index["timestamp"] = pd.to_datetime(index["timestamp"])
+    if index["timestamp"].dt.tz is None:
+        index["timestamp"] = index["timestamp"].dt.tz_localize("Asia/Kolkata")
+    index = index.set_index("timestamp").sort_index()
+    for label, frame in (("CE", ce), ("PE", pe)):
+        print(label, json.dumps(validate_candles(frame, int(Config.interval_minutes)), default=str))
+    parity = run_two_stage_parity(ce, pe, index, args.capital,
+                                  args.slippage_pct, args.round_trip_fees)
+    for label, (summary, trades) in parity.items():
+        continuity = validate_trade_continuity(
+            trades, {"CE": ce, "PE": pe}
+        )
+        print(label, summary)
+        print("trade_continuity_findings", continuity)
+        print("entry_exit_timestamps", trades[["entry_time", "exit_time"]].to_dict("records")
+              if not trades.empty else [])
+    print("NOTE: fixed-contract parity requires separate, complete CE/PE contract files. "
+          "The legacy strategy engine's signal and exit rules are unchanged.")
+
+
+if __name__ == "__main__":
+    main()
