@@ -153,7 +153,7 @@ class DhanClient:
             raise ValueError("Unsupported Dhan rolling-option interval.")
 
         cursor = pd.Timestamp(start_dt).date()
-        final_date = pd.Timestamp(end_dt).date() + timedelta(days=1)
+        final_date = pd.Timestamp(end_dt).date()
         chunks = []
         side = "ce" if option_type == "CE" else "pe"
 
