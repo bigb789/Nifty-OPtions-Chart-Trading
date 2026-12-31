@@ -434,3 +434,77 @@ def test_missing_session_candle_detection():
     })
     result = validate_candles(frame, interval_minutes=5)
     assert "2026-01-05 09:25:00+05:30" in result["missing_session_bars"]
+
+
+
+def test_zip_option_provider_reads_fixed_contract_joins_spot_and_resamples(tmp_path):
+    import zipfile
+    from data_provider import OptionDataProvider, ZipOptionDataProvider
+
+    archive_path = tmp_path / "nifty_sample.zip"
+    expiry = "20260630"
+    times = pd.date_range("2026-06-01 09:15", periods=10, freq="min")
+    option = pd.DataFrame({
+        "timestamp": times.strftime("%Y-%m-%d %H:%M:%S"),
+        "open": [100 + i for i in range(10)],
+        "high": [102 + i for i in range(10)],
+        "low": [99 + i for i in range(10)],
+        "close": [101 + i for i in range(10)],
+        "volume": [10] * 9 + [0],
+        "oi": [1000] * 10,
+        "strike": [25000] * 10,
+        "option_type": ["CE"] * 10,
+        "contract_expiry": [expiry] * 10,
+    })
+    spot = pd.DataFrame({
+        "timestamp": times.strftime("%Y-%m-%d %H:%M:%S"),
+        "open": [25000] * 10, "high": [25010] * 10,
+        "low": [24990] * 10, "close": [25000 + i for i in range(10)],
+        "volume": [0] * 10, "oi": [0] * 10,
+        "strike": [0] * 10, "option_type": [""] * 10,
+    })
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr(
+            f"{expiry}/25000CE_{expiry}.csv", option.to_csv(index=False)
+        )
+        archive.writestr(
+            f"{expiry}/nifty_spot.csv", spot.to_csv(index=False)
+        )
+
+    provider = ZipOptionDataProvider(str(archive_path))
+    assert isinstance(provider, OptionDataProvider)
+    frame = provider.get_contract_candles(
+        "NIFTY", "2026-06-30", 25000, "CE", 5,
+        pd.Timestamp("2026-06-01 09:15", tz="Asia/Kolkata"),
+        pd.Timestamp("2026-06-01 09:24", tz="Asia/Kolkata"),
+    )
+    assert len(frame) == 2
+    assert str(frame["timestamp"].dt.tz) == "Asia/Kolkata"
+    assert frame["contract_id"].unique().tolist() == ["NIFTY_20260630_25000_CE"]
+    assert frame["expiry"].iloc[0] == pd.Timestamp("2026-06-30").date()
+    assert frame["strike"].unique().tolist() == [25000.0]
+    assert frame["option_type"].unique().tolist() == ["CE"]
+    assert frame["open"].tolist() == [100, 105]
+    assert frame["close"].tolist() == [105, 110]
+    assert frame["volume"].tolist() == [50, 0]
+    assert frame["spot"].tolist() == [25004, 25009]
+
+
+def test_zip_option_provider_rejects_wrong_expiry_or_missing_contract(tmp_path):
+    import zipfile
+    from data_provider import ZipOptionDataProvider
+
+    archive_path = tmp_path / "nifty_sample.zip"
+    sample = pd.DataFrame({
+        "timestamp": ["2026-06-01 09:15:00"],
+        "open": [100], "high": [101], "low": [99], "close": [100],
+        "volume": [10],
+    })
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("20260630/25000PE_20260630.csv", sample.to_csv(index=False))
+    provider = ZipOptionDataProvider(str(archive_path))
+    with pytest.raises(ValueError, match="No ZIP contract file"):
+        provider.get_contract_candles(
+            "NIFTY", "2026-06-30", 25000, "CE", 5,
+            "2026-06-01 09:15", "2026-06-01 09:30",
+        )
