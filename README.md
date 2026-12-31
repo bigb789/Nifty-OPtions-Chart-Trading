@@ -89,15 +89,16 @@ The ZIP stays local; do not commit the historical data archive to GitHub.
 Place it in the Codespace workspace and run a fixed-contract parity check:
 
 ```bash
-python validate.py --zip Nifty.zip --index-csv nifty_index.csv \
+python validate.py --zip Nifty.zip \
   --expiry 2026-06-30 --strike 25000 \
   --start "2026-06-01 09:15" --end "2026-06-30 15:25" \
   --capital 45000 --slippage-pct 0.5
 ```
 
-`--index-csv` must contain independent NIFTY index OHLC data with a
-`timestamp` column. Alternatively, use `--csv` instead of `--zip` for a
-consolidated canonical options CSV. The validator loads the same strike and
+The ZIP mode automatically reads and resamples the matching expiry folder's
+`nifty_spot.csv`. You can override it with `--index-csv` if you have a separate
+independent index export. Use `--csv` instead of `--zip` for a consolidated
+canonical options CSV; in that mode `--index-csv` is required. The validator loads the same strike and
 expiry for CE and PE and reports candle-quality and trade-continuity findings.
 
 **Scope limitation:** this is a fixed-strike/fixed-expiry parity check, not yet
