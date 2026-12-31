@@ -68,13 +68,19 @@ def validate_candles(frame, interval_minutes=5):
 
 
 def validate_trade_continuity(trades, candles_by_side):
-    """Check each simulated trade against its side's contract candles."""
+    """Validate contract identity, complete 5-minute coverage and tradable volume."""
     findings = []
     if trades.empty:
         return findings
+    step_minutes = int(Config.interval_minutes)
+    step = pd.Timedelta(minutes=step_minutes)
     for number, trade in trades.reset_index(drop=True).iterrows():
-        side = trade["option_type"]
-        candles = candles_by_side[side]
+        side = str(trade["option_type"]).upper()
+        candles = candles_by_side[side].copy()
+        candles["timestamp"] = pd.to_datetime(candles["timestamp"], errors="coerce")
+        candles["timestamp"] = candles["timestamp"].apply(
+            lambda value: _as_ist(value) if pd.notna(value) else pd.NaT
+        )
         start, end = _as_ist(trade["entry_time"]), _as_ist(trade["exit_time"])
         window = candles[(candles["timestamp"] >= start) & (candles["timestamp"] <= end)]
         issues = []
@@ -91,23 +97,54 @@ def validate_trade_continuity(trades, candles_by_side):
                 issues.append(f"strike continuity failed: {strikes.tolist()}")
             if len(expiries) != 1:
                 issues.append(f"expiry continuity failed: {expiries.tolist()}")
-            times = set(pd.to_datetime(window["timestamp"]).tolist())
-            step = f"{int(Config.interval_minutes)}min"
+            times = set(window["timestamp"].dropna().tolist())
             for day in pd.date_range(start.normalize(), end.normalize(), freq="D"):
                 session_open = day + pd.Timedelta(hours=9, minutes=15)
                 session_close = day + pd.Timedelta(hours=15, minutes=30)
                 first_expected = max(start, session_open)
                 last_expected = min(end, session_close)
                 if first_expected <= last_expected:
-                    expected_times = pd.date_range(
-                        first_expected.ceil(step), last_expected.floor(step), freq=step
-                    )
+                    offset_start = (first_expected - session_open) // step
+                    offset_end = (last_expected - session_open) // step
+                    expected_times = [
+                        session_open + n * step
+                        for n in range(int(offset_start), int(offset_end) + 1)
+                    ]
                     for expected_time in expected_times:
                         if expected_time not in times:
                             issues.append(f"missing in-trade candle: {expected_time}")
+            if "volume" not in window.columns:
+                issues.append("volume unavailable during trade")
+            else:
+                volume = pd.to_numeric(window["volume"], errors="coerce")
+                if volume.isna().any():
+                    issues.append("volume missing during trade")
+                zero_times = window.loc[volume.le(0), "timestamp"].tolist()
+                for zero_time in zero_times:
+                    issues.append(f"zero-volume in-trade candle: {zero_time}")
         if issues:
             findings.append({"trade_number": number + 1, "issues": issues})
     return findings
+
+
+def validated_trade_metrics(trades, findings, capital):
+    """Return performance metrics after excluding every trade with a validation finding."""
+    invalid_numbers = {item["trade_number"] for item in findings}
+    valid = trades.reset_index(drop=True).copy()
+    valid = valid.loc[[i + 1 not in invalid_numbers for i in range(len(valid))]]
+    pnl = pd.to_numeric(valid.get("net_pnl", pd.Series(dtype=float)), errors="coerce").fillna(0)
+    equity = pnl.cumsum()
+    drawdown = (equity - equity.cummax().clip(lower=0)).min() if len(equity) else 0.0
+    return {
+        "raw_trade_count": int(len(trades)),
+        "validated_trade_count": int(len(valid)),
+        "invalid_trade_count": int(len(invalid_numbers)),
+        "validated_net_pnl": round(float(pnl.sum()), 2),
+        "validated_return_pct": round(float(pnl.sum()) / float(capital) * 100, 2) if capital else 0.0,
+        "validated_win_rate_pct": round(float((pnl > 0).mean() * 100), 2) if len(pnl) else 0.0,
+        "validated_max_drawdown": round(float(drawdown), 2),
+        "invalid_trade_numbers": sorted(invalid_numbers),
+    }
 
 
 def run_two_stage_parity(ce, pe, index, capital, realistic_slippage_pct,
