@@ -65,9 +65,12 @@ def main():
     capital = ask_float("Backtest capital in INR", 100000.0, minimum=1.0)
 
     # Use one common, completed-candle window for index and option data.
+    interval_minutes = int(Config.interval_minutes)
     now = datetime.now(ZoneInfo("Asia/Kolkata"))
     end_dt = now.replace(second=0, microsecond=0)
-    end_dt = end_dt.replace(minute=(end_dt.minute // Config.interval_minutes) * Config.interval_minutes)
+    end_dt = end_dt.replace(
+        minute=(end_dt.minute // interval_minutes) * interval_minutes
+    )
     start_dt = subtract_months(end_dt, months).replace(
         hour=9, minute=15, second=0, microsecond=0
     )
