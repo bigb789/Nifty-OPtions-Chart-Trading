@@ -93,12 +93,12 @@ def main():
         Config.underlying_exchange_segment,
         "INDEX",
         start_dt,
-        end_exclusive,
+        end_dt,
         interval=Config.interval_minutes,
     )
     ce = client.fetch_rolling_options(start_dt, end_dt,
                                       option_type="CE", **common)
-    pe = client.fetch_rolling_options(start_dt, end_exclusive,
+    pe = client.fetch_rolling_options(start_dt, end_dt,
                                       option_type="PE", **common)
 
     # Save both legs separately and align them by timestamp for the simulator.
