@@ -64,9 +64,13 @@ def main():
                              minimum=0.0, maximum=20.0)
     capital = ask_float("Backtest capital in INR", 100000.0, minimum=1.0)
 
-    end_dt = datetime.now(ZoneInfo("Asia/Kolkata"))
-    start_dt = subtract_months(end_dt, months)
-    end_exclusive = end_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    # Use one common, completed-candle window for index and option data.
+    now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    end_dt = now.replace(second=0, microsecond=0)
+    end_dt = end_dt.replace(minute=(end_dt.minute // Config.interval_minutes) * Config.interval_minutes)
+    start_dt = subtract_months(end_dt, months).replace(
+        hour=9, minute=15, second=0, microsecond=0
+    )
     rolling_strike, expiry_flag, expiry_code = "ATM-2", "WEEK", 1
 
     print(f"\nFetching {months}-month NIFTY index and rolling CE/PE history...")
@@ -92,7 +96,7 @@ def main():
         end_exclusive,
         interval=Config.interval_minutes,
     )
-    ce = client.fetch_rolling_options(start_dt, end_exclusive,
+    ce = client.fetch_rolling_options(start_dt, end_dt,
                                       option_type="CE", **common)
     pe = client.fetch_rolling_options(start_dt, end_exclusive,
                                       option_type="PE", **common)
@@ -125,7 +129,7 @@ def main():
     )
     diagnostics = {"dual_ce_pe": summary, "ce_only": ce_summary,
                    "pe_only": pe_summary}
-    print("\\nISOLATED SIDE DIAGNOSTICS (each starts with the same capital)")
+    print("\nISOLATED SIDE DIAGNOSTICS (each starts with the same capital)")
     for label, result in diagnostics.items():
         print(label, {
             "trades": result["total_trades"],
@@ -157,7 +161,7 @@ def main():
     ce.to_csv("backtest_ce_candles.csv")
     pe.to_csv("backtest_pe_candles.csv")
     ce.join(pe, how="inner", lsuffix="_ce", rsuffix="_pe").to_csv("backtest_candles.csv")
-    print("\nSaved: backtest_summary.json, backtest_trades.csv, backtest_ce_candles.csv, backtest_pe_candles.csv, backtest_candles.csv")
+    print("\nSaved: backtest_summary.json, backtest_trades.csv, backtest_ce_only_trades.csv, backtest_pe_only_trades.csv, backtest_nifty_index_candles.csv, backtest_ce_candles.csv, backtest_pe_candles.csv, backtest_candles.csv")
 
     print("\nMODEL NOTES")
     print("Bullish crossover on independently downloaded NIFTY 50 index candles buys ATM-2 CE; bearish crossover buys ATM-2 PE.")
