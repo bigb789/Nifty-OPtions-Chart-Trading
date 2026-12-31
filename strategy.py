@@ -217,7 +217,7 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
                 pnl = (exit_fill - position["entry"]) * position["quantity"] - Config.fee_per_trade
                 trades.append({
                     "entry_time": position["entry_time"],
-                    "exit_time": prev.name if reason == "Session boundary" else ts,
+                    "exit_time": prev.name if reason in ("Session boundary", "Strike boundary (rolling series)") else ts,
                     "option_type": position["option_type"], "strike": position["strike"],
                     "entry": round(position["entry"], 2),
                     "peak": round(position["peak"], 2),
