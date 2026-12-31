@@ -73,10 +73,8 @@ def run_batch(zip_path, capital=45000.0, slippages=(0.0, 0.25, 0.5, 0.75),
             pe = provider.get_contract_candles(
                 "NIFTY", expiry, strike, "PE", int(Config.interval_minutes), start, end
             )
-            common_index = index.index.intersection(ce.index).intersection(pe.index)
-            index, ce, pe = index.loc[common_index], ce.loc[common_index], pe.loc[common_index]
-            if common_index.empty:
-                print(f"SKIP {expiry}: no common index/CE/PE timestamps")
+            if index.empty or ce.empty or pe.empty:
+                print(f"SKIP {expiry}: missing index, CE or PE candle data")
                 continue
             for slip in slippages:
                 for label, sides in (
@@ -102,7 +100,7 @@ def run_batch(zip_path, capital=45000.0, slippages=(0.0, 0.25, 0.5, 0.75),
                     validated = validated_trade_metrics(trades, continuity, capital)
                     rows.append({
                         "expiry": expiry, "strike": strike, "first_spot": first_spot,
-                        "start": str(common_index.min()), "end": str(common_index.max()),
+                        "start": str(index.index.min()), "end": str(index.index.max()),
                         "mode": label, "slippage_pct_each_side": float(slip),
                         "round_trip_fees_per_trade": float(round_trip_fees),
                         "trades": validated["validated_trade_count"],
