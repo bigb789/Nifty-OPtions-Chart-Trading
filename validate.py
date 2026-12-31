@@ -161,11 +161,18 @@ def main():
                                        Config.interval_minutes, start, end)
     pe = provider.get_contract_candles("NIFTY", args.expiry, args.strike, "PE",
                                        Config.interval_minutes, start, end)
-    index = pd.read_csv(args.index_csv)
-    index["timestamp"] = pd.to_datetime(index["timestamp"])
-    if index["timestamp"].dt.tz is None:
-        index["timestamp"] = index["timestamp"].dt.tz_localize("Asia/Kolkata")
-    index = index.set_index("timestamp").sort_index()
+    if args.index_csv:
+        index = pd.read_csv(args.index_csv)
+        index["timestamp"] = pd.to_datetime(index["timestamp"])
+        if index["timestamp"].dt.tz is None:
+            index["timestamp"] = index["timestamp"].dt.tz_localize("Asia/Kolkata")
+        index = index.set_index("timestamp").sort_index()
+    elif args.zip_path:
+        index = provider.get_index_candles(
+            args.expiry, Config.interval_minutes, start, end
+        )
+    else:
+        parser.error("--index-csv is required when using --csv.")
     for label, frame in (("CE", ce), ("PE", pe)):
         print(label, json.dumps(validate_candles(frame, int(Config.interval_minutes)), default=str))
     round_trip_fees = args.brokerage + args.stt + args.exchange_charges + args.other_fees
