@@ -92,12 +92,19 @@ def validate_trade_continuity(trades, candles_by_side):
             if len(expiries) != 1:
                 issues.append(f"expiry continuity failed: {expiries.tolist()}")
             times = set(pd.to_datetime(window["timestamp"]).tolist())
-            cursor = start
-            step = pd.Timedelta(minutes=int(Config.interval_minutes))
-            while cursor <= end:
-                if cursor.time() >= time(9, 15) and cursor.time() <= time(15, 30) and cursor not in times:
-                    issues.append(f"missing in-trade candle: {cursor}")
-                cursor += step
+            step = f"{int(Config.interval_minutes)}min"
+            for day in pd.date_range(start.normalize(), end.normalize(), freq="D"):
+                session_open = day + pd.Timedelta(hours=9, minutes=15)
+                session_close = day + pd.Timedelta(hours=15, minutes=30)
+                first_expected = max(start, session_open)
+                last_expected = min(end, session_close)
+                if first_expected <= last_expected:
+                    expected_times = pd.date_range(
+                        first_expected.ceil(step), last_expected.floor(step), freq=step
+                    )
+                    for expected_time in expected_times:
+                        if expected_time not in times:
+                            issues.append(f"missing in-trade candle: {expected_time}")
         if issues:
             findings.append({"trade_number": number + 1, "issues": issues})
     return findings
@@ -140,7 +147,10 @@ def main():
     parser.add_argument("--end", required=True)
     parser.add_argument("--capital", type=float, default=45000.0)
     parser.add_argument("--slippage-pct", type=float, default=0.5)
-    parser.add_argument("--round-trip-fees", type=float, default=40.0)
+    parser.add_argument("--brokerage", type=float, default=20.0)
+    parser.add_argument("--stt", type=float, default=0.0)
+    parser.add_argument("--exchange-charges", type=float, default=0.0)
+    parser.add_argument("--other-fees", type=float, default=20.0)
     args = parser.parse_args()
 
     provider = StoloOptionProvider(args.csv)
@@ -156,8 +166,9 @@ def main():
     index = index.set_index("timestamp").sort_index()
     for label, frame in (("CE", ce), ("PE", pe)):
         print(label, json.dumps(validate_candles(frame, int(Config.interval_minutes)), default=str))
+    round_trip_fees = args.brokerage + args.stt + args.exchange_charges + args.other_fees
     parity = run_two_stage_parity(ce, pe, index, args.capital,
-                                  args.slippage_pct, args.round_trip_fees)
+                                  args.slippage_pct, round_trip_fees)
     for label, (summary, trades) in parity.items():
         continuity = validate_trade_continuity(
             trades, {"CE": ce, "PE": pe}
