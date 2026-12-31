@@ -10,6 +10,7 @@ import zipfile
 
 import pandas as pd
 
+from validate import validate_trade_continuity
 from config import NiftyBacktestConfig as Config
 from data_provider import ZipOptionDataProvider
 from strategy import run_dual_backtest
@@ -86,6 +87,9 @@ def run_batch(zip_path, capital=45000.0, slippages=(0.0, 0.25, 0.5, 0.75),
                         ce, pe, slippage_pct=float(slip), capital=float(capital),
                         trade_sides=sides, index_candles=index,
                     )
+                    continuity = validate_trade_continuity(
+                        trades, {"CE": ce, "PE": pe}
+                    )
                     rows.append({
                         "expiry": expiry, "strike": strike, "first_spot": first_spot,
                         "start": str(common_index.min()), "end": str(common_index.max()),
@@ -100,6 +104,8 @@ def run_batch(zip_path, capital=45000.0, slippages=(0.0, 0.25, 0.5, 0.75),
                         "ce_pnl": summary.get("ce_net_pnl", 0.0),
                         "pe_pnl": summary.get("pe_net_pnl", 0.0),
                         "continuity_checked": True,
+                        "continuity_findings": len(continuity),
+                        "continuity_valid": len(continuity) == 0,
                     })
                     print(
                         f"{expiry} strike={strike:g} {label} slip={slip:.2f}% "
