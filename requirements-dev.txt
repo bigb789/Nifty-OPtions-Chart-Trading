@@ -1,0 +1,7 @@
+# Development and test dependencies
+-r requirements.txt
+pytest
+playwright
+
+# After installing these packages, install the browser used by the E2E suite:
+# python -m playwright install chromium
