@@ -117,7 +117,8 @@ def build_dynamic_pe_frame(index_candles, contract_frames, steps_below=2):
 
 
 def run_comparison(zip_path, capital=45000.0,
-                   slippages=(0.0, 0.25, 0.5, 0.75), fees=40.0):
+                   slippages=(0.0, 0.25, 0.5, 0.75), fees=40.0,
+                   min_entry_volume=1000.0):
     provider = ZipOptionDataProvider(zip_path)
     expiry_keys = sorted({
         member.split("/")[-2]
@@ -164,36 +165,41 @@ def run_comparison(zip_path, capital=45000.0,
                 continue
 
             for slip in slippages:
-                for mode, pe_frame in (
+                for execution_model in ("uniform", "premium_liquidity"):
+                    for mode, pe_frame in (
                     ("DYNAMIC_ATM_MINUS_2_PE", dynamic_pe),
                     ("DYNAMIC_ATM_MINUS_1_PE", dynamic_pe_atm1),
                     ("FIXED_NEAREST_INITIAL_ATM_PE", fixed_pe),
                 ):
-                    summary, trades = run_dual_backtest(
-                        pe_frame, pe_frame, slippage_pct=float(slip),
-                        capital=float(capital), trade_sides=("PE",),
-                        index_candles=index,
-                    )
-                    validation_frame = pe_frame.copy()
-                    if "timestamp" not in validation_frame.columns:
-                        validation_frame = validation_frame.reset_index()
+                        summary, trades = run_dual_backtest(
+                            pe_frame, pe_frame, slippage_pct=float(slip),
+                            capital=float(capital), trade_sides=("PE",),
+                            index_candles=index, execution_model=execution_model,
+                            min_entry_volume=(min_entry_volume if execution_model == "premium_liquidity" else 0.0),
+                        )
+                        validation_frame = pe_frame.copy()
                         if "timestamp" not in validation_frame.columns:
-                            validation_frame = validation_frame.rename(
-                                columns={validation_frame.columns[0]: "timestamp"}
-                            )
-                    continuity = validate_trade_continuity(
-                        trades, {"CE": validation_frame, "PE": validation_frame}
-                    )
-                    for finding in continuity:
-                        for issue in finding["issues"]:
-                            findings_rows.append({
-                                "expiry": expiry, "mode": mode,
-                                "slippage_pct_each_side": float(slip),
-                                "trade_number": finding["trade_number"],
-                                "issue": issue,
-                            })
-                    metrics = validated_trade_metrics(trades, continuity, capital)
-                    rows.append({
+                            validation_frame = validation_frame.reset_index()
+                            if "timestamp" not in validation_frame.columns:
+                                validation_frame = validation_frame.rename(
+                                    columns={validation_frame.columns[0]: "timestamp"}
+                                )
+                        continuity = validate_trade_continuity(
+                            trades, {"CE": validation_frame, "PE": validation_frame}
+                        )
+                        for finding in continuity:
+                            for issue in finding["issues"]:
+                                findings_rows.append({
+                                    "expiry": expiry, "mode": mode,
+                        "execution_model": execution_model,
+                        "min_entry_volume": float(min_entry_volume) if execution_model == "premium_liquidity" else 0.0,
+                                    "execution_model": execution_model,
+                                    "slippage_pct_each_side": float(slip),
+                                    "trade_number": finding["trade_number"],
+                                    "issue": issue,
+                                })
+                        metrics = validated_trade_metrics(trades, continuity, capital)
+                        rows.append({
                         "expiry": expiry, "mode": mode,
                         "fixed_baseline_strike": fixed_strike,
                         "available_pe_strikes": len(contract_frames),
@@ -209,12 +215,12 @@ def run_comparison(zip_path, capital=45000.0,
                         "raw_net_pnl": summary["net_pnl"],
                         "continuity_valid": len(continuity) == 0,
                     })
-                    print(
-                        f"{expiry} {mode} slip={slip:.2f}% "
-                        f"valid={metrics['validated_trade_count']}/"
-                        f"{metrics['raw_trade_count']} "
-                        f"P&L={metrics['validated_net_pnl']:.2f}"
-                    )
+                        print(
+                            f"{expiry} {mode} model={execution_model} slip={slip:.2f}% "
+                            f"valid={metrics['validated_trade_count']}/"
+                            f"{metrics['raw_trade_count']} "
+                            f"P&L={metrics['validated_net_pnl']:.2f}"
+                        )
     finally:
         Config.fee_per_trade = original_fee
 
@@ -231,17 +237,22 @@ def main():
     parser.add_argument("--capital", type=float, default=45000.0)
     parser.add_argument("--slippages", default="0,0.25,0.5,0.75")
     parser.add_argument("--fees", type=float, default=40.0)
-    parser.add_argument("--output", default="dynamic_pe_comparison.csv")
+    parser.add_argument("--min-entry-volume", type=float, default=1000.0,
+                        help="Minimum option volume for premium/liquidity model entries.")
+    parser.add_argument("--output", default="dynamic_pe_execution_comparison.csv")
     args = parser.parse_args()
     slippages = tuple(float(value.strip()) for value in args.slippages.split(","))
     if not slippages or any(value < 0 or value >= 100 for value in slippages):
         parser.error("--slippages must contain values from 0 (inclusive) to 100 (exclusive).")
-    results = run_comparison(args.zip_path, args.capital, slippages, args.fees)
+    results = run_comparison(
+        args.zip_path, args.capital, slippages, args.fees,
+        min_entry_volume=args.min_entry_volume,
+    )
     if results.empty:
         raise SystemExit("No dynamic PE comparison results generated.")
     results.to_csv(args.output, index=False)
     print("\nSummary by mode and slippage:")
-    print(results.groupby(["mode", "slippage_pct_each_side"])["validated_net_pnl"]
+    print(results.groupby(["execution_model", "mode", "slippage_pct_each_side"])["validated_net_pnl"]
           .agg(["count", "mean", "median", "sum"]).round(2).to_string())
     print("Saved:", args.output)
 
