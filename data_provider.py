@@ -61,8 +61,12 @@ def normalize_candles(frame: pd.DataFrame, option_type: str) -> pd.DataFrame:
             data[column] = pd.NA
     data["expiry"] = pd.to_datetime(data["expiry"], errors="coerce").dt.date
     data["strike"] = pd.to_numeric(data["strike"], errors="coerce")
+    if "spot" not in data.columns:
+        data["spot"] = pd.NA
+    else:
+        data["spot"] = pd.to_numeric(data["spot"], errors="coerce")
     data["option_type"] = option_type
-    data = data[CANONICAL_COLUMNS]
+    data = data[CANONICAL_COLUMNS + ["spot"]]
     data = data.sort_values("timestamp").set_index("timestamp", drop=False)
     return data
 
