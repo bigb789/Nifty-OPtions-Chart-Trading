@@ -66,3 +66,25 @@ def test_dynamic_atm_one_frame_uses_previous_spot_close():
     dynamic = build_dynamic_pe_frame(index, frames, steps_below=1)
     assert dynamic["strike"].tolist() == [24050, 24050, 24150]
     assert dynamic["selection_reference_spot"].tolist() == [24100, 24100, 24200]
+
+
+def test_premium_liquidity_slippage_proxy_increases_for_low_premium_and_low_volume():
+    from strategy import _effective_slippage_pct
+
+    uniform = _effective_slippage_pct(0.25, 150.0, 10000, "uniform")
+    liquid_high_premium = _effective_slippage_pct(
+        0.25, 250.0, 10000, "premium_liquidity"
+    )
+    illiquid_low_premium = _effective_slippage_pct(
+        0.25, 30.0, 500, "premium_liquidity"
+    )
+    assert uniform == 0.25
+    assert liquid_high_premium == 0.30
+    assert illiquid_low_premium == 1.0
+
+
+def test_premium_liquidity_slippage_rejects_unknown_model():
+    from strategy import _effective_slippage_pct
+
+    with pytest.raises(ValueError, match="execution_model"):
+        _effective_slippage_pct(0.25, 100.0, 1000, "unknown")
