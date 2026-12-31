@@ -253,3 +253,26 @@ def test_backtest_closes_open_position_at_observed_strike_boundary():
         assert summary["strike_boundary_exits"] == int(
             (log["reason"] == "Strike boundary (rolling series)").sum()
         )
+
+
+
+def test_all_missing_strike_metadata_does_not_block_all_entries():
+    from strategy import add_indicators, run_backtest
+
+    idx = pd.date_range("2026-01-05 09:15", periods=50, freq="5min",
+                        tz="Asia/Kolkata")
+    close = [100 + (i % 8) * 3 if (i // 8) % 2 == 0
+             else 121 - (i % 8) * 3 for i in range(50)]
+    candles = pd.DataFrame({
+        "open": close, "high": [x + 1 for x in close],
+        "low": [x - 1 for x in close], "close": close,
+        "strike": [None] * 50, "volume": [1] * 50,
+    }, index=idx)
+
+    indicators = add_indicators(candles)
+    assert indicators["cross_up"].any()
+    summary, log = run_backtest(candles, slippage_pct=0.0, capital=100000.0)
+    assert summary["strike_boundary_protection"] is False
+    assert summary["strike_metadata_available"] is False
+    assert summary["unknown_strike_candles"] == 50
+    assert not log.empty
