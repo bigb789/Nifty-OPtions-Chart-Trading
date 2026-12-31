@@ -11,7 +11,7 @@ def test_atm_minus_two_selects_two_listed_steps_below_nearest_atm():
 
 
 def test_atm_minus_two_rejects_insufficient_ladder():
-    with pytest.raises(ValueError, match="At least three"):
+    with pytest.raises(ValueError, match="At least 3"):
         select_atm_minus_two_strike(24000, [23950, 24000])
 
 
