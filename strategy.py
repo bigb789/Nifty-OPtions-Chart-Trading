@@ -124,11 +124,23 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
         index_data = index_candles[["open", "high", "low", "close"]].copy()
         index_data = index_data.sort_index()
         index_data = index_data[~index_data.index.duplicated(keep="last")]
-        data = data.join(
-            index_data[["close"]].rename(columns={"close": "index_close"}),
-            how="inner",
+        index_data["spot"] = pd.to_numeric(index_data["close"], errors="coerce")
+        index_data["ema_fast"] = index_data["spot"].ewm(
+            span=Config.fast_ema, adjust=False,
+            min_periods=Config.fast_ema).mean()
+        index_data["ema_slow"] = index_data["spot"].ewm(
+            span=Config.slow_ema, adjust=False,
+            min_periods=Config.slow_ema).mean()
+        index_data["cross_up"] = (
+            (index_data["ema_fast"] > index_data["ema_slow"])
+            & (index_data["ema_fast"].shift(1) <= index_data["ema_slow"].shift(1))
         )
-        data["spot"] = pd.to_numeric(data["index_close"], errors="coerce")
+        index_data["cross_down"] = (
+            (index_data["ema_fast"] < index_data["ema_slow"])
+            & (index_data["ema_fast"].shift(1) >= index_data["ema_slow"].shift(1))
+        )
+        signal_columns = ["spot", "ema_fast", "ema_slow", "cross_up", "cross_down"]
+        data = data.join(index_data[signal_columns], how="inner")
         data = data.dropna(subset=["spot"])
         if data.empty:
             raise ValueError(
@@ -136,14 +148,14 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
             )
     else:
         data["spot"] = data["ce_spot"].combine_first(data["pe_spot"])
-    data["ema_fast"] = data["spot"].ewm(
-        span=Config.fast_ema, adjust=False, min_periods=Config.fast_ema).mean()
-    data["ema_slow"] = data["spot"].ewm(
-        span=Config.slow_ema, adjust=False, min_periods=Config.slow_ema).mean()
-    data["cross_up"] = ((data["ema_fast"] > data["ema_slow"]) &
-                        (data["ema_fast"].shift(1) <= data["ema_slow"].shift(1)))
-    data["cross_down"] = ((data["ema_fast"] < data["ema_slow"]) &
-                          (data["ema_fast"].shift(1) >= data["ema_slow"].shift(1)))
+        data["ema_fast"] = data["spot"].ewm(
+            span=Config.fast_ema, adjust=False, min_periods=Config.fast_ema).mean()
+        data["ema_slow"] = data["spot"].ewm(
+            span=Config.slow_ema, adjust=False, min_periods=Config.slow_ema).mean()
+        data["cross_up"] = ((data["ema_fast"] > data["ema_slow"]) &
+                            (data["ema_fast"].shift(1) <= data["ema_slow"].shift(1)))
+        data["cross_down"] = ((data["ema_fast"] < data["ema_slow"]) &
+                              (data["ema_fast"].shift(1) >= data["ema_slow"].shift(1)))
 
     slip = float(slippage_pct) / 100.0
     trades, position = [], None
