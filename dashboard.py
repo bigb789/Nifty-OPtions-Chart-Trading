@@ -93,6 +93,22 @@ m7.metric("Capital", money(summary.get("capital", 0)))
 m8.metric("Max deployed", money(summary.get("max_capital_deployed", 0)))
 m9.metric("Skipped entries", int(summary.get("entries_skipped_insufficient_capital", 0)))
 
+st.subheader("Reliability checks")
+r1, r2, r3 = st.columns(3)
+r1.metric("Boundary-exit P&L", money(summary.get("strike_boundary_exit_pnl", 0)))
+r2.metric("P&L excluding boundary exits", money(summary.get("non_boundary_net_pnl", total_pnl)))
+r3.metric("Non-boundary trades", int(summary.get("non_boundary_trade_count", total_trades)))
+st.caption("Boundary-exit P&L is shown separately because rolling data does not confirm the exact historical contract or expiry.")
+if "ce_net_pnl" in summary or "pe_net_pnl" in summary:
+    side_rows = []
+    for side in ("CE", "PE"):
+        side_rows.append({
+            "Option side": side,
+            "Trades": int(summary.get(f"{side.lower()}_trade_count", 0)),
+            "Net P&L": money(summary.get(f"{side.lower()}_net_pnl", 0)),
+        })
+    st.dataframe(pd.DataFrame(side_rows), use_container_width=True, hide_index=True)
+
 if not trades.empty:
     st.subheader("Equity curve and drawdown")
     left, right = st.columns(2)
