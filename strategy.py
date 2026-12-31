@@ -1,16 +1,15 @@
-"""EMA crossover options backtest with rolling-strike boundary protection."""
+"""EMA crossover strategy using NIFTY spot signals and CE/PE option execution."""
 import math
 import pandas as pd
 from config import NiftyBacktestConfig as Config
 
 
 def add_indicators(candles):
+    """Legacy single-option indicator path retained for existing tests."""
     data = candles.copy().sort_index()
-    strike_data_available = (
-        "strike" in data.columns
-        and pd.to_numeric(data["strike"], errors="coerce").notna().any()
-    )
-    if strike_data_available:
+    has_strike = ("strike" in data.columns and
+                  pd.to_numeric(data["strike"], errors="coerce").notna().any())
+    if has_strike:
         strike = pd.to_numeric(data["strike"], errors="coerce")
         changed = strike.ne(strike.shift()) | strike.isna() | strike.shift().isna()
         data["contract_segment"] = changed.cumsum().astype(int)
@@ -18,186 +17,284 @@ def add_indicators(candles):
         data["contract_known"] = strike.notna()
         groups = data.groupby("contract_segment", sort=False)["close"]
         data["ema_fast"] = groups.transform(
-            lambda values: values.ewm(span=Config.fast_ema, adjust=False,
-                                      min_periods=Config.fast_ema).mean()
-        )
+            lambda x: x.ewm(span=Config.fast_ema, adjust=False,
+                            min_periods=Config.fast_ema).mean())
         data["ema_slow"] = groups.transform(
-            lambda values: values.ewm(span=Config.slow_ema, adjust=False,
-                                      min_periods=Config.slow_ema).mean()
-        )
+            lambda x: x.ewm(span=Config.slow_ema, adjust=False,
+                            min_periods=Config.slow_ema).mean())
     else:
-        # Compatibility for unit tests / fixed-contract input. Main rolling
-        # workflow reports that contract-boundary protection is unavailable.
         data["contract_segment"] = 0
         data["contract_strike"] = float("nan")
         data["contract_known"] = False
         data["ema_fast"] = data["close"].ewm(
-            span=Config.fast_ema, adjust=False, min_periods=Config.fast_ema
-        ).mean()
+            span=Config.fast_ema, adjust=False, min_periods=Config.fast_ema).mean()
         data["ema_slow"] = data["close"].ewm(
-            span=Config.slow_ema, adjust=False, min_periods=Config.slow_ema
-        ).mean()
-
-    same_segment = data["contract_segment"].eq(data["contract_segment"].shift())
-    data["cross_up"] = (
-        same_segment & (data["ema_fast"] > data["ema_slow"])
-        & (data["ema_fast"].shift(1) <= data["ema_slow"].shift(1))
-    )
-    data["cross_down"] = (
-        same_segment & (data["ema_fast"] < data["ema_slow"])
-        & (data["ema_fast"].shift(1) >= data["ema_slow"].shift(1))
-    )
-    if strike_data_available:
+            span=Config.slow_ema, adjust=False, min_periods=Config.slow_ema).mean()
+    same = data["contract_segment"].eq(data["contract_segment"].shift())
+    data["cross_up"] = same & (data["ema_fast"] > data["ema_slow"]) & (
+        data["ema_fast"].shift(1) <= data["ema_slow"].shift(1))
+    data["cross_down"] = same & (data["ema_fast"] < data["ema_slow"]) & (
+        data["ema_fast"].shift(1) >= data["ema_slow"].shift(1))
+    if has_strike:
         data.loc[~data["contract_known"], ["cross_up", "cross_down"]] = False
     return data
 
 
 def _ratcheted_stop(entry, peak):
-    initial_stop = entry - Config.initial_sl_pts
+    initial = entry - Config.initial_sl_pts
     if peak <= entry:
-        return initial_stop
-    raw_stop = peak - Config.trail_sl_pts
+        return initial
+    raw = peak - Config.trail_sl_pts
     step = Config.trail_sl_step_pts
     if step and step > 0:
-        gained = max(0.0, peak - entry)
-        locked_steps = int(gained // step)
-        raw_stop = max(initial_stop, entry + locked_steps * step - Config.trail_sl_pts)
-    return max(initial_stop, raw_stop)
+        locked = int(max(0.0, peak - entry) // step)
+        raw = max(initial, entry + locked * step - Config.trail_sl_pts)
+    return max(initial, raw)
+
+
+def _summary(log, capital, slippage_pct, skipped, peak_deployed, boundary_exits):
+    net = float(log["net_pnl"].sum()) if not log.empty else 0.0
+    if log.empty:
+        drawdown, win_rate = 0.0, 0.0
+    else:
+        equity = log["net_pnl"].cumsum()
+        drawdown = float((equity - equity.cummax().clip(lower=0)).min())
+        win_rate = float((log["net_pnl"] > 0).mean() * 100)
+    return {
+        "total_trades": int(len(log)), "net_pnl": round(net, 2),
+        "win_rate_pct": round(win_rate, 2), "max_drawdown": round(drawdown, 2),
+        "capital": round(float(capital), 2),
+        "return_on_capital_pct": round(net / float(capital) * 100, 2),
+        "slippage_pct_each_side": round(float(slippage_pct), 4),
+        "max_capital_deployed": round(peak_deployed, 2),
+        "entries_skipped_insufficient_capital": skipped,
+        "strike_boundary_exits": boundary_exits,
+        "strike_boundary_protection": True,
+        "strike_metadata_available": True,
+    }
+
+
+def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
+                      capital=100000.0):
+    """Use NIFTY spot EMA crossovers; buy CE on bullish and PE on bearish crosses.
+
+    Option OHLC is used only for fills/risk management. A position is closed
+    when its observed rolling strike changes. No live orders are placed.
+    """
+    if slippage_pct < 0 or slippage_pct >= 100:
+        raise ValueError("slippage_pct must be between 0 and 100.")
+    if capital <= 0:
+        raise ValueError("capital must be greater than zero.")
+
+    def side_frame(frame, prefix):
+        required = {"open", "high", "low", "close", "strike", "spot"}
+        missing = required.difference(frame.columns)
+        if missing:
+            raise ValueError(f"{prefix} data missing columns: {sorted(missing)}")
+        renamed = frame[list(required)].copy()
+        return renamed.rename(columns={c: f"{prefix}_{c}" for c in renamed.columns})
+
+    data = side_frame(call_candles, "ce").join(
+        side_frame(put_candles, "pe"), how="inner")
+    data = data.sort_index()
+    data["spot"] = data["ce_spot"].combine_first(data["pe_spot"])
+    data["ema_fast"] = data["spot"].ewm(
+        span=Config.fast_ema, adjust=False, min_periods=Config.fast_ema).mean()
+    data["ema_slow"] = data["spot"].ewm(
+        span=Config.slow_ema, adjust=False, min_periods=Config.slow_ema).mean()
+    data["cross_up"] = ((data["ema_fast"] > data["ema_slow"]) &
+                        (data["ema_fast"].shift(1) <= data["ema_slow"].shift(1)))
+    data["cross_down"] = ((data["ema_fast"] < data["ema_slow"]) &
+                          (data["ema_fast"].shift(1) >= data["ema_slow"].shift(1)))
+
+    slip = float(slippage_pct) / 100.0
+    trades, position = [], None
+    skipped, peak_deployed, boundary_exits = 0, 0.0, 0
+
+    for i in range(1, len(data)):
+        ts, row, prev = data.index[i], data.iloc[i], data.iloc[i - 1]
+        day_change = ts.date() != prev.name.date() if hasattr(prev.name, "date") else False
+
+        if position is not None:
+            strike_col = "ce_strike" if position["option_type"] == "CE" else "pe_strike"
+            close_col = "ce_close" if position["option_type"] == "CE" else "pe_close"
+            high_col = "ce_high" if position["option_type"] == "CE" else "pe_high"
+            low_col = "ce_low" if position["option_type"] == "CE" else "pe_low"
+            current_strike = row[strike_col]
+            boundary = pd.isna(current_strike) or float(current_strike) != position["strike"]
+            if boundary:
+                exit_raw = float(prev[close_col])
+                reason = "Strike boundary (rolling series)"
+                boundary_exits += 1
+            elif day_change:
+                exit_raw = float(prev[close_col])
+                reason = "Session boundary"
+            else:
+                stop = _ratcheted_stop(position["entry_market"], position["peak"])
+                target_trail = position["peak"] - Config.tp_trail_pts
+                reason, exit_raw = None, None
+                if float(row[low_col]) <= stop:
+                    reason, exit_raw = "Trailing SL", stop
+                elif position["tp_armed"] and float(row[low_col]) <= target_trail:
+                    reason, exit_raw = "Trailing TP", target_trail
+                elif ((position["option_type"] == "CE" and bool(row["cross_down"])) or
+                      (position["option_type"] == "PE" and bool(row["cross_up"]))):
+                    reason, exit_raw = "Opposite NIFTY spot EMA crossover", float(row[close_col])
+                elif ts.time() >= Config.eod_exit_time:
+                    reason, exit_raw = "EOD 15:20", float(row[close_col])
+                else:
+                    position["peak"] = max(position["peak"], float(row[high_col]))
+                    if float(row[high_col]) >= position["entry_market"] + Config.tp_arm_pts:
+                        position["tp_armed"] = True
+
+            if reason:
+                exit_fill = max(0.0, float(exit_raw) * (1.0 - slip))
+                pnl = (exit_fill - position["entry"]) * position["quantity"] - Config.fee_per_trade
+                trades.append({
+                    "entry_time": position["entry_time"], "exit_time": ts,
+                    "option_type": position["option_type"], "strike": position["strike"],
+                    "entry": round(position["entry"], 2),
+                    "peak": round(position["peak"], 2),
+                    "exit": round(exit_fill, 2), "qty": position["quantity"],
+                    "reason": reason, "net_pnl": round(pnl, 2),
+                })
+                position = None
+
+        if position is None and Config.entry_time <= ts.time() < Config.eod_exit_time:
+            if bool(prev["cross_up"]):
+                side = "CE"
+            elif bool(prev["cross_down"]):
+                side = "PE"
+            else:
+                side = None
+            if side:
+                prefix = "ce" if side == "CE" else "pe"
+                strike = row[f"{prefix}_strike"]
+                option_open = row[f"{prefix}_open"]
+                if pd.notna(strike) and pd.notna(option_open):
+                    raw_entry = float(option_open)
+                    entry_fill = raw_entry * (1.0 + slip)
+                    lot_cost = entry_fill * Config.lot_size
+                    lots = min(Config.lots, int(math.floor(capital / lot_cost))) if lot_cost > 0 else 0
+                    if lots < 1:
+                        skipped += 1
+                    else:
+                        qty = lots * Config.lot_size
+                        required = entry_fill * qty
+                        peak_deployed = max(peak_deployed, required)
+                        position = {
+                            "entry_time": ts, "option_type": side,
+                            "strike": float(strike), "entry": entry_fill,
+                            "entry_market": raw_entry, "peak": raw_entry,
+                            "tp_armed": False, "quantity": qty,
+                        }
+
+    if position is not None and len(data):
+        prefix = "ce" if position["option_type"] == "CE" else "pe"
+        raw_exit = float(data.iloc[-1][f"{prefix}_close"])
+        exit_fill = max(0.0, raw_exit * (1.0 - slip))
+        pnl = (exit_fill - position["entry"]) * position["quantity"] - Config.fee_per_trade
+        trades.append({
+            "entry_time": position["entry_time"], "exit_time": data.index[-1],
+            "option_type": position["option_type"], "strike": position["strike"],
+            "entry": round(position["entry"], 2), "peak": round(position["peak"], 2),
+            "exit": round(exit_fill, 2), "qty": position["quantity"],
+            "reason": "End of available data", "net_pnl": round(pnl, 2),
+        })
+
+    columns = ["entry_time", "exit_time", "option_type", "strike", "entry",
+               "peak", "exit", "qty", "reason", "net_pnl"]
+    log = pd.DataFrame(trades, columns=columns)
+    return _summary(log, capital, slippage_pct, skipped, peak_deployed, boundary_exits), log
 
 
 def run_backtest(candles, quantity=None, slippage_pct=0.0, capital=100000.0):
-    """Backtest rolling candles, closing positions at known strike boundaries.
-
-    Strike changes are detectable when Dhan supplies the optional strike array.
-    Expiry identity is not supplied by this endpoint and cannot be verified.
-    """
+    """Legacy single-option backtest retained for backwards compatibility."""
     if slippage_pct < 0 or slippage_pct >= 100:
         raise ValueError("slippage_pct must be between 0 and 100.")
     if capital <= 0:
         raise ValueError("capital must be greater than zero.")
     if quantity is not None and int(quantity) <= 0:
         raise ValueError("quantity must be greater than zero.")
-
     data = add_indicators(candles)
-    # Dhan can include an optional strike column filled entirely with nulls.
-    # Treat that as unavailable metadata, not as a reason to block every trade.
-    has_strike = (
-        "strike" in candles.columns
-        and pd.to_numeric(candles["strike"], errors="coerce").notna().any()
-    )
-    slip_rate = float(slippage_pct) / 100.0
+    has_strike = ("strike" in candles.columns and
+                  pd.to_numeric(candles["strike"], errors="coerce").notna().any())
+    slip = float(slippage_pct) / 100.0
     trades, position = [], None
+    skipped, peak_deployed, boundary_exits = 0, 0.0, 0
     previous_day = None
-    skipped_for_capital = 0
-    peak_capital_deployed = 0.0
-    contract_boundary_exits = 0
-
     for i in range(1, len(data)):
-        timestamp, row, previous = data.index[i], data.iloc[i], data.iloc[i - 1]
-        session_day = timestamp.date()
-        segment_changed = row["contract_segment"] != previous["contract_segment"]
-
+        ts, row, prev = data.index[i], data.iloc[i], data.iloc[i - 1]
+        segment_changed = row["contract_segment"] != prev["contract_segment"]
         if position is not None and segment_changed:
-            trades.append(_close_trade(position, timestamp, float(previous["close"]),
-                                       "Strike boundary (rolling series)", slip_rate))
-            position = None
-            contract_boundary_exits += 1
-
-        if position is not None and session_day != previous_day:
-            trades.append(_close_trade(position, timestamp, float(previous["close"]),
-                                       "Session boundary", slip_rate))
-            position = None
-
-        if position is not None:
-            old_peak = position["peak"]
-            stop_level = _ratcheted_stop(position["entry_market"], old_peak)
-            ttp_level = old_peak - Config.tp_trail_pts
-            reason, fill = None, None
-            if float(row["low"]) <= stop_level:
-                reason, fill = "Trailing SL", stop_level
-            elif position["tp_armed"] and float(row["low"]) <= ttp_level:
-                reason, fill = "Trailing TP", ttp_level
+            reason, raw_exit = "Strike boundary (rolling series)", float(prev["close"])
+            boundary_exits += 1
+        elif position is not None and ts.date() != previous_day:
+            reason, raw_exit = "Session boundary", float(prev["close"])
+        elif position is not None:
+            stop = _ratcheted_stop(position["entry_market"], position["peak"])
+            target = position["peak"] - Config.tp_trail_pts
+            reason, raw_exit = None, None
+            if float(row["low"]) <= stop:
+                reason, raw_exit = "Trailing SL", stop
+            elif position["tp_armed"] and float(row["low"]) <= target:
+                reason, raw_exit = "Trailing TP", target
             elif bool(row["cross_down"]):
-                reason, fill = "EMA 9/21 bearish cross", float(row["close"])
-            elif timestamp.time() >= Config.eod_exit_time:
-                reason, fill = "EOD 15:20", float(row["close"])
-
-            if reason:
-                trades.append(_close_trade(position, timestamp, fill, reason, slip_rate))
-                position = None
+                reason, raw_exit = "EMA 9/21 bearish cross", float(row["close"])
+            elif ts.time() >= Config.eod_exit_time:
+                reason, raw_exit = "EOD 15:20", float(row["close"])
             else:
-                position["peak"] = max(old_peak, float(row["high"]))
+                position["peak"] = max(position["peak"], float(row["high"]))
                 if float(row["high"]) >= position["entry_market"] + Config.tp_arm_pts:
                     position["tp_armed"] = True
-
-        # Never enter on a candle where the strike is unknown or changed.
-        entry_contract_valid = (
-            bool(row["contract_known"]) if has_strike else True
-        )
-        same_contract_signal = not segment_changed and entry_contract_valid
-        if (position is None and same_contract_signal and bool(previous["cross_up"])
-                and Config.entry_time <= timestamp.time() < Config.eod_exit_time):
-            raw_entry = float(row["open"])
-            entry_fill = raw_entry * (1.0 + slip_rate)
+        else:
+            reason, raw_exit = None, None
+        if position is not None and reason:
+            exit_fill = max(0.0, float(raw_exit) * (1.0 - slip))
+            pnl = (exit_fill - position["entry"]) * position["quantity"] - Config.fee_per_trade
+            trades.append({"entry_time": position["entry_time"], "exit_time": ts,
+                           "entry": round(position["entry"], 2),
+                           "peak": round(position["peak"], 2), "exit": round(exit_fill, 2),
+                           "qty": position["quantity"], "reason": reason,
+                           "net_pnl": round(pnl, 2), "strike": position.get("strike")})
+            position = None
+        valid = bool(row["contract_known"]) if has_strike else True
+        if position is None and not segment_changed and valid and bool(prev["cross_up"]) and Config.entry_time <= ts.time() < Config.eod_exit_time:
+            raw = float(row["open"])
+            entry = raw * (1.0 + slip)
             if quantity is not None:
                 qty = int(quantity)
-                required_capital = entry_fill * qty
-                if required_capital > capital:
-                    skipped_for_capital += 1
-                    previous_day = session_day
+                if entry * qty > capital:
+                    skipped += 1
+                    previous_day = ts.date()
                     continue
             else:
-                lot_cost = entry_fill * Config.lot_size
-                affordable_lots = int(math.floor(capital / lot_cost)) if lot_cost > 0 else 0
-                lots = min(Config.lots, affordable_lots)
+                lots = min(Config.lots, int(math.floor(capital / (entry * Config.lot_size)))) if entry > 0 else 0
                 if lots < 1:
-                    skipped_for_capital += 1
-                    previous_day = session_day
+                    skipped += 1
+                    previous_day = ts.date()
                     continue
                 qty = lots * Config.lot_size
-                required_capital = entry_fill * qty
-
-            peak_capital_deployed = max(peak_capital_deployed, required_capital)
-            position = {
-                "entry_time": timestamp, "entry": entry_fill,
-                "entry_market": raw_entry, "peak": raw_entry,
-                "tp_armed": False, "quantity": qty,
-                "entry_strike": float(row["contract_strike"])
-                    if has_strike and pd.notna(row["contract_strike"]) else None,
-            }
-
-        previous_day = session_day
-
+            peak_deployed = max(peak_deployed, entry * qty)
+            position = {"entry_time": ts, "entry": entry, "entry_market": raw,
+                        "peak": raw, "tp_armed": False, "quantity": qty,
+                        "strike": float(row["contract_strike"]) if has_strike else None}
+        previous_day = ts.date()
     if position is not None and len(data):
-        trades.append(_close_trade(position, data.index[-1], float(data.iloc[-1]["close"]),
-                                   "End of available data", slip_rate))
-
-    columns = ["entry_time", "exit_time", "entry", "peak", "exit", "qty",
-               "reason", "net_pnl", "strike"]
-    log = pd.DataFrame(trades, columns=columns)
-    net_pnl = float(log["net_pnl"].sum()) if not log.empty else 0.0
-    if log.empty:
-        max_drawdown, win_rate = 0.0, 0.0
-    else:
-        equity = log["net_pnl"].cumsum()
-        max_drawdown = float((equity - equity.cummax().clip(lower=0)).min())
-        win_rate = float((log["net_pnl"] > 0).mean() * 100)
-    summary = {
-        "total_trades": int(len(log)),
-        "net_pnl": round(net_pnl, 2),
-        "win_rate_pct": round(win_rate, 2),
-        "max_drawdown": round(max_drawdown, 2),
-        "capital": round(float(capital), 2),
-        "return_on_capital_pct": round(net_pnl / float(capital) * 100, 2),
-        "slippage_pct_each_side": round(float(slippage_pct), 4),
-        "max_capital_deployed": round(peak_capital_deployed, 2),
-        "entries_skipped_insufficient_capital": skipped_for_capital,
-        "strike_boundary_exits": contract_boundary_exits,
-        "strike_boundary_protection": bool(has_strike),
-        "strike_metadata_available": bool(has_strike),
-        "unknown_strike_candles": int(data["contract_known"].eq(False).sum())
-            if has_strike else int(len(data)),
-    }
+        raw = float(data.iloc[-1]["close"])
+        exit_fill = max(0.0, raw * (1.0 - slip))
+        pnl = (exit_fill - position["entry"]) * position["quantity"] - Config.fee_per_trade
+        trades.append({"entry_time": position["entry_time"], "exit_time": data.index[-1],
+                       "entry": round(position["entry"], 2), "peak": round(position["peak"], 2),
+                       "exit": round(exit_fill, 2), "qty": position["quantity"],
+                       "reason": "End of available data", "net_pnl": round(pnl, 2),
+                       "strike": position.get("strike")})
+    log = pd.DataFrame(trades, columns=["entry_time", "exit_time", "entry", "peak",
+                                        "exit", "qty", "reason", "net_pnl", "strike"])
+    summary = _summary(log, capital, slippage_pct, skipped, peak_deployed, boundary_exits)
+    summary["strike_boundary_protection"] = bool(has_strike)
+    summary["strike_metadata_available"] = bool(has_strike)
+    summary["unknown_strike_candles"] = int(data["contract_known"].eq(False).sum()) if has_strike else int(len(data))
     return summary, log
 
 
@@ -205,10 +302,8 @@ def _close_trade(position, exit_time, raw_exit, reason, slip_rate):
     exit_price = max(0.0, float(raw_exit) * (1.0 - slip_rate))
     qty = int(position["quantity"])
     net = (exit_price - position["entry"]) * qty - Config.fee_per_trade
-    return {
-        "entry_time": position["entry_time"], "exit_time": exit_time,
-        "entry": round(float(position["entry"]), 2),
-        "peak": round(float(position["peak"]), 2),
-        "exit": round(exit_price, 2), "qty": qty, "reason": reason,
-        "net_pnl": round(net, 2), "strike": position.get("entry_strike"),
-    }
+    return {"entry_time": position["entry_time"], "exit_time": exit_time,
+            "entry": round(float(position["entry"]), 2),
+            "peak": round(float(position["peak"]), 2),
+            "exit": round(exit_price, 2), "qty": qty, "reason": reason,
+            "net_pnl": round(net, 2), "strike": position.get("entry_strike")}
