@@ -536,3 +536,57 @@ def test_zip_option_provider_loads_bundled_index_ohlc(tmp_path):
     assert frame.iloc[0]["high"] == 25006
     assert frame.iloc[0]["low"] == 24999
     assert frame.iloc[0]["close"] == 25005
+
+
+def test_trade_validation_flags_missing_and_zero_volume_candles_and_excludes_trade():
+    from validate import validate_trade_continuity, validated_trade_metrics
+
+    idx = pd.DatetimeIndex([
+        pd.Timestamp("2026-01-05 09:15", tz="Asia/Kolkata"),
+        pd.Timestamp("2026-01-05 09:25", tz="Asia/Kolkata"),
+        pd.Timestamp("2026-01-05 09:30", tz="Asia/Kolkata"),
+    ])
+    candles = pd.DataFrame({
+        "timestamp": idx,
+        "open": [100, 102, 103], "high": [101, 103, 104],
+        "low": [99, 101, 102], "close": [100, 102, 103],
+        "volume": [10, 0, 10],
+        "contract_id": ["NIFTY_A"] * 3,
+        "expiry": ["2026-01-08"] * 3,
+        "strike": [25000] * 3, "option_type": ["PE"] * 3,
+    })
+    trades = pd.DataFrame([{
+        "entry_time": idx[0], "exit_time": idx[2], "option_type": "PE",
+        "strike": 25000, "net_pnl": 125.0,
+    }])
+    findings = validate_trade_continuity(trades, {"CE": candles, "PE": candles})
+    assert len(findings) == 1
+    assert any("missing in-trade candle" in issue for issue in findings[0]["issues"])
+    assert any("zero-volume in-trade candle" in issue for issue in findings[0]["issues"])
+    metrics = validated_trade_metrics(trades, findings, 45000)
+    assert metrics["raw_trade_count"] == 1
+    assert metrics["validated_trade_count"] == 0
+    assert metrics["invalid_trade_count"] == 1
+    assert metrics["validated_net_pnl"] == 0.0
+
+
+def test_trade_validation_accepts_complete_positive_volume_trade():
+    from validate import validate_trade_continuity, validated_trade_metrics
+
+    idx = pd.date_range("2026-01-05 09:15", periods=4, freq="5min",
+                        tz="Asia/Kolkata")
+    candles = pd.DataFrame({
+        "timestamp": idx, "open": [100] * 4, "high": [101] * 4,
+        "low": [99] * 4, "close": [100] * 4, "volume": [10] * 4,
+        "contract_id": ["NIFTY_A"] * 4, "expiry": ["2026-01-08"] * 4,
+        "strike": [25000] * 4, "option_type": ["PE"] * 4,
+    })
+    trades = pd.DataFrame([{
+        "entry_time": idx[0], "exit_time": idx[3], "option_type": "PE",
+        "strike": 25000, "net_pnl": 125.0,
+    }])
+    findings = validate_trade_continuity(trades, {"CE": candles, "PE": candles})
+    assert findings == []
+    metrics = validated_trade_metrics(trades, findings, 45000)
+    assert metrics["validated_trade_count"] == 1
+    assert metrics["validated_net_pnl"] == 125.0
