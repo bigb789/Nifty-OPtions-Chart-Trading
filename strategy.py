@@ -40,6 +40,40 @@ def add_indicators(candles):
     return data
 
 
+def _effective_slippage_pct(base_pct, premium, volume, model="uniform"):
+    """Return adverse per-side slippage percentage under an explicit proxy model.
+
+    The premium/liquidity tiers are assumptions, not measured historical spreads.
+    """
+    base = float(base_pct)
+    if model == "uniform":
+        return base
+    if model != "premium_liquidity":
+        raise ValueError("execution_model must be 'uniform' or 'premium_liquidity'.")
+    premium = max(0.0, float(premium))
+    if premium < 50:
+        premium_add = 0.50
+    elif premium < 100:
+        premium_add = 0.25
+    elif premium < 200:
+        premium_add = 0.10
+    else:
+        premium_add = 0.05
+    try:
+        volume_value = float(volume)
+    except (TypeError, ValueError):
+        volume_value = 0.0
+    if math.isnan(volume_value) or volume_value <= 0:
+        liquidity_add = 0.50
+    elif volume_value < 1000:
+        liquidity_add = 0.25
+    elif volume_value < 5000:
+        liquidity_add = 0.10
+    else:
+        liquidity_add = 0.0
+    return base + premium_add + liquidity_add
+
+
 def _ratcheted_stop(entry, peak):
     initial = entry - Config.initial_sl_pts
     if peak <= entry:
@@ -88,7 +122,8 @@ def _summary(log, capital, slippage_pct, skipped, peak_deployed, boundary_exits)
 
 def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
                       capital=100000.0, trade_sides=("CE", "PE"),
-                      index_candles=None):
+                      index_candles=None, execution_model="uniform",
+                      min_entry_volume=0.0):
     """Use NIFTY spot EMA crossovers; buy CE on bullish and PE on bearish crosses.
 
     Option OHLC is used only for fills/risk management. A position is closed
@@ -171,7 +206,10 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
         data["cross_down"] = ((data["ema_fast"] < data["ema_slow"]) &
                               (data["ema_fast"].shift(1) >= data["ema_slow"].shift(1)))
 
-    slip = float(slippage_pct) / 100.0
+    if execution_model not in ("uniform", "premium_liquidity"):
+        raise ValueError("execution_model must be 'uniform' or 'premium_liquidity'.")
+    if float(min_entry_volume) < 0:
+        raise ValueError("min_entry_volume must be zero or greater.")
     trades, position = [], None
     skipped, peak_deployed, boundary_exits = 0, 0.0, 0
 
@@ -213,7 +251,11 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
                         position["tp_armed"] = True
 
             if reason:
-                exit_fill = max(0.0, float(exit_raw) * (1.0 - slip))
+                exit_volume = prev.get(f"{'ce' if position['option_type'] == 'CE' else 'pe'}_volume", pd.NA) if reason in ("Session boundary", "Strike boundary (rolling series)") else row.get(f"{'ce' if position['option_type'] == 'CE' else 'pe'}_volume", pd.NA)
+                exit_slip_pct = _effective_slippage_pct(
+                    slippage_pct, exit_raw, exit_volume, execution_model
+                )
+                exit_fill = max(0.0, float(exit_raw) * (1.0 - exit_slip_pct / 100.0))
                 pnl = (exit_fill - position["entry"]) * position["quantity"] - Config.fee_per_trade
                 trades.append({
                     "entry_time": position["entry_time"],
@@ -223,6 +265,9 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
                     "peak": round(position["peak"], 2),
                     "exit": round(exit_fill, 2), "qty": position["quantity"],
                     "reason": reason, "net_pnl": round(pnl, 2),
+                    "entry_slippage_pct": position["entry_slippage_pct"],
+                    "exit_slippage_pct": round(exit_slip_pct, 4),
+                    "execution_model": execution_model,
                 })
                 position = None
                 exited_this_bar = True
@@ -239,10 +284,13 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
                 strike = row[f"{prefix}_strike"]
                 option_open = row[f"{prefix}_open"]
                 volume = row.get(f"{prefix}_volume", pd.NA)
-                volume_ok = pd.isna(volume) or float(volume) > 0
+                volume_ok = pd.notna(volume) and float(volume) >= float(min_entry_volume)
                 if pd.notna(strike) and pd.notna(option_open) and volume_ok:
                     raw_entry = float(option_open)
-                    entry_fill = raw_entry * (1.0 + slip)
+                    entry_slip_pct = _effective_slippage_pct(
+                        slippage_pct, raw_entry, volume, execution_model
+                    )
+                    entry_fill = raw_entry * (1.0 + entry_slip_pct / 100.0)
                     lot_cost = entry_fill * Config.lot_size
                     lots = min(Config.lots, int(math.floor(capital / lot_cost))) if lot_cost > 0 else 0
                     if lots < 1:
@@ -256,12 +304,18 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
                             "strike": float(strike), "entry": entry_fill,
                             "entry_market": raw_entry, "peak": raw_entry,
                             "tp_armed": False, "quantity": qty,
+                            "entry_slippage_pct": round(entry_slip_pct, 4),
                         }
 
     if position is not None and len(data):
         prefix = "ce" if position["option_type"] == "CE" else "pe"
         raw_exit = float(data.iloc[-1][f"{prefix}_close"])
-        exit_fill = max(0.0, raw_exit * (1.0 - slip))
+        last_row = data.iloc[-1]
+        last_volume = last_row.get(f"{prefix}_volume", pd.NA)
+        exit_slip_pct = _effective_slippage_pct(
+            slippage_pct, raw_exit, last_volume, execution_model
+        )
+        exit_fill = max(0.0, raw_exit * (1.0 - exit_slip_pct / 100.0))
         pnl = (exit_fill - position["entry"]) * position["quantity"] - Config.fee_per_trade
         trades.append({
             "entry_time": position["entry_time"], "exit_time": data.index[-1],
@@ -269,6 +323,9 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
             "entry": round(position["entry"], 2), "peak": round(position["peak"], 2),
             "exit": round(exit_fill, 2), "qty": position["quantity"],
             "reason": "End of available data", "net_pnl": round(pnl, 2),
+            "entry_slippage_pct": position["entry_slippage_pct"],
+            "exit_slippage_pct": round(exit_slip_pct, 4),
+            "execution_model": execution_model,
         })
 
     columns = ["entry_time", "exit_time", "option_type", "strike", "entry",
