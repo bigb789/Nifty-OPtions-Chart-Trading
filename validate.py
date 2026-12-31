@@ -219,7 +219,9 @@ def main():
         continuity = validate_trade_continuity(
             trades, {"CE": ce, "PE": pe}
         )
+        validated = validated_trade_metrics(trades, continuity, args.capital)
         print(label, summary)
+        print("validated_performance", validated)
         print("trade_continuity_findings", continuity)
         print("entry_exit_timestamps", trades[["entry_time", "exit_time"]].to_dict("records")
               if not trades.empty else [])
