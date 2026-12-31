@@ -508,3 +508,31 @@ def test_zip_option_provider_rejects_wrong_expiry_or_missing_contract(tmp_path):
             "NIFTY", "2026-06-30", 25000, "CE", 5,
             "2026-06-01 09:15", "2026-06-01 09:30",
         )
+
+
+def test_zip_option_provider_loads_bundled_index_ohlc(tmp_path):
+    import zipfile
+    from data_provider import ZipOptionDataProvider
+
+    archive_path = tmp_path / "nifty_spot_sample.zip"
+    spot = pd.DataFrame({
+        "timestamp": ["2026-06-01 09:15:00", "2026-06-01 09:16:00",
+                      "2026-06-01 09:17:00", "2026-06-01 09:18:00",
+                      "2026-06-01 09:19:00"],
+        "open": [25000, 25001, 25002, 25003, 25004],
+        "high": [25002, 25003, 25004, 25005, 25006],
+        "low": [24999, 25000, 25001, 25002, 25003],
+        "close": [25001, 25002, 25003, 25004, 25005],
+    })
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("20260630/nifty_spot.csv", spot.to_csv(index=False))
+    provider = ZipOptionDataProvider(str(archive_path))
+    frame = provider.get_index_candles(
+        "2026-06-30", 5, "2026-06-01 09:15", "2026-06-01 09:19"
+    )
+    assert len(frame) == 1
+    assert frame.index[0] == pd.Timestamp("2026-06-01 09:15", tz="Asia/Kolkata")
+    assert frame.iloc[0]["open"] == 25000
+    assert frame.iloc[0]["high"] == 25006
+    assert frame.iloc[0]["low"] == 24999
+    assert frame.iloc[0]["close"] == 25005
