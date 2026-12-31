@@ -254,3 +254,37 @@ class ZipOptionDataProvider:
             ).agg(aggregations)
             data = data.dropna(subset=["open", "high", "low", "close"]).reset_index()
         return normalize_candles(data, side)
+
+
+    def get_index_candles(self, expiry, interval, start, end):
+        """Load the matching expiry folder's NIFTY spot OHLC candles."""
+        expiry_key = pd.Timestamp(expiry).strftime("%Y%m%d")
+        start_ts, end_ts = _as_ist(start), _as_ist(end)
+        member = f"{expiry_key}/nifty_spot.csv"
+        with zipfile.ZipFile(self.zip_path, "r") as archive:
+            if member not in archive.namelist():
+                raise ValueError(f"ZIP archive is missing {member}.")
+            frame = self._read_member(archive, member)
+        required = {"timestamp", "open", "high", "low", "close"}
+        missing = required.difference(frame.columns)
+        if missing:
+            raise ValueError(f"{member} missing columns: {', '.join(sorted(missing))}")
+        frame["timestamp"] = pd.to_datetime(frame["timestamp"], errors="coerce")
+        if frame["timestamp"].isna().any():
+            raise ValueError(f"{member} contains invalid timestamps.")
+        frame["timestamp"] = frame["timestamp"].apply(_as_ist)
+        frame = frame[(frame["timestamp"] >= start_ts) &
+                      (frame["timestamp"] <= end_ts)]
+        frame = frame.sort_values("timestamp").set_index("timestamp")
+        interval = int(interval)
+        if interval > 1:
+            aggregations = {
+                "open": "first", "high": "max", "low": "min", "close": "last",
+            }
+            if "volume" in frame.columns:
+                aggregations["volume"] = "sum"
+            frame = frame.resample(
+                f"{interval}min", origin="start_day", offset="15min",
+                label="left", closed="left",
+            ).agg(aggregations).dropna(subset=["open", "high", "low", "close"])
+        return frame
