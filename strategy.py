@@ -60,6 +60,14 @@ def _summary(log, capital, slippage_pct, skipped, peak_deployed, boundary_exits)
         equity = log["net_pnl"].cumsum()
         drawdown = float((equity - equity.cummax().clip(lower=0)).min())
         win_rate = float((log["net_pnl"] > 0).mean() * 100)
+    boundary_mask = (log["reason"] == "Strike boundary (rolling series)") if not log.empty and "reason" in log else pd.Series(False, index=log.index)
+    non_boundary = log.loc[~boundary_mask] if not log.empty else log
+    side_summary = {}
+    if not log.empty and "option_type" in log:
+        for side in ("CE", "PE"):
+            side_log = log.loc[log["option_type"] == side]
+            side_summary[f"{side.toLowerCase()}_trade_count"] = int(len(side_log))
+            side_summary[f"{side.toLowerCase()}_net_pnl"] = round(float(side_log["net_pnl"].sum()), 2)
     return {
         "total_trades": int(len(log)), "net_pnl": round(net, 2),
         "win_rate_pct": round(win_rate, 2), "max_drawdown": round(drawdown, 2),
@@ -69,8 +77,12 @@ def _summary(log, capital, slippage_pct, skipped, peak_deployed, boundary_exits)
         "max_capital_deployed": round(peak_deployed, 2),
         "entries_skipped_insufficient_capital": skipped,
         "strike_boundary_exits": boundary_exits,
+        "strike_boundary_exit_pnl": round(float(log.loc[boundary_mask, "net_pnl"].sum()), 2) if not log.empty else 0.0,
+        "non_boundary_trade_count": int(len(non_boundary)),
+        "non_boundary_net_pnl": round(float(non_boundary["net_pnl"].sum()), 2) if not non_boundary.empty else 0.0,
         "strike_boundary_protection": True,
         "strike_metadata_available": True,
+        **side_summary,
     }
 
 
@@ -115,6 +127,7 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
         ts, row, prev = data.index[i], data.iloc[i], data.iloc[i - 1]
         day_change = ts.date() != prev.name.date() if hasattr(prev.name, "date") else False
 
+        exited_this_bar = False
         if position is not None:
             strike_col = "ce_strike" if position["option_type"] == "CE" else "pe_strike"
             close_col = "ce_close" if position["option_type"] == "CE" else "pe_close"
@@ -159,8 +172,9 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
                     "reason": reason, "net_pnl": round(pnl, 2),
                 })
                 position = None
+                exited_this_bar = True
 
-        if position is None and Config.entry_time <= ts.time() < Config.eod_exit_time:
+        if position is None and not exited_this_bar and Config.entry_time <= ts.time() < Config.eod_exit_time:
             if bool(prev["cross_up"]):
                 side = "CE"
             elif bool(prev["cross_down"]):
