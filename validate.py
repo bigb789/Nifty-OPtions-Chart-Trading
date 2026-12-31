@@ -142,7 +142,7 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--csv", help="Local consolidated canonical options CSV export.")
     source.add_argument("--zip", dest="zip_path", help="Local ZIP archive of per-contract option CSVs.")
-    parser.add_argument("--index-csv", required=True, help="NIFTY index CSV with timestamp/OHLC.")
+    parser.add_argument("--index-csv", help="Optional independent NIFTY index CSV; ZIP mode can use its bundled nifty_spot.csv.")
     parser.add_argument("--expiry", required=True, help="Expiry date YYYY-MM-DD (or YYYYMMDD).")
     parser.add_argument("--strike", required=True, type=float)
     parser.add_argument("--start", required=True)
