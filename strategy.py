@@ -222,7 +222,9 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
     columns = ["entry_time", "exit_time", "option_type", "strike", "entry",
                "peak", "exit", "qty", "reason", "net_pnl"]
     log = pd.DataFrame(trades, columns=columns)
-    return _summary(log, capital, slippage_pct, skipped, peak_deployed, boundary_exits), log
+    summary = _summary(log, capital, slippage_pct, skipped, peak_deployed, boundary_exits)
+    summary["allowed_option_sides"] = sorted(allowed_sides)
+    return summary, log
 
 
 def run_backtest(candles, quantity=None, slippage_pct=0.0, capital=100000.0):
