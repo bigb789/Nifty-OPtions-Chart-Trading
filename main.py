@@ -1,11 +1,12 @@
-"""Run a Dhan rolling-options backtest with strike-boundary safeguards."""
+"""Run a Dhan rolling-options CE/PE backtest using NIFTY spot signals."""
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import json
+import pandas as pd
 
 from config import NiftyBacktestConfig as Config
 from dhan_client import DhanClient
-from strategy import run_backtest
+from strategy import run_dual_backtest
 
 
 def subtract_months(value, months):
@@ -19,10 +20,7 @@ def subtract_months(value, months):
 
 def ask_choice():
     print("\nSelect backtest period:")
-    print("1. 1 month")
-    print("2. 3 months")
-    print("3. 6 months")
-    print("4. 1 year")
+    print("1. 1 month\n2. 3 months\n3. 6 months\n4. 1 year")
     mapping = {"1": 1, "2": 3, "3": 6, "4": 12}
     while True:
         choice = input("Choose 1-4 [1]: ").strip() or "1"
@@ -44,6 +42,21 @@ def ask_float(label, default, minimum=0.0, maximum=None):
             print(f"Enter a valid number >= {minimum}{upper}.")
 
 
+def coverage_for(frame):
+    known = frame["strike"].dropna() if "strike" in frame else pd.Series(dtype=float)
+    return {
+        "first_candle": str(frame.index.min()),
+        "last_candle": str(frame.index.max()),
+        "candles": int(len(frame)),
+        "strike_values": sorted(float(x) for x in known.unique()),
+        "known_strike_candles": int(known.size),
+        "unknown_strike_candles": int(frame["strike"].isna().sum()) if "strike" in frame else int(len(frame)),
+        "strike_change_count": int((frame["strike"].ne(frame["strike"].shift()) &
+                                    frame["strike"].notna() & frame["strike"].shift().notna()).sum())
+                                  if "strike" in frame else 0,
+    }
+
+
 def main():
     Config.validate()
     months = ask_choice()
@@ -54,87 +67,63 @@ def main():
     end_dt = datetime.now(ZoneInfo("Asia/Kolkata"))
     start_dt = subtract_months(end_dt, months)
     end_exclusive = end_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    rolling_strike, expiry_flag, expiry_code = "ATM-2", "WEEK", 1
 
-    rolling_strike = "ATM-2"
-    expiry_flag = "WEEK"
-    expiry_code = 1
-    option_type = Config.option_type
-
-    print(f"\nFetching {months}-month NIFTY rolling options history...")
+    print(f"\nFetching {months}-month NIFTY rolling CE and PE history...")
     print({
         "underlying_security_id": Config.underlying_security_id,
-        "expiry_type": expiry_flag,
-        "expiry_selection": "near",
-        "rolling_strike": rolling_strike,
-        "option_type": option_type,
+        "expiry_type": expiry_flag, "expiry_selection": "near",
+        "rolling_strike": rolling_strike, "option_types": ["CE", "PE"],
+        "signal_source": "NIFTY spot EMA 9/21",
         "interval_minutes": Config.interval_minutes,
-        "capital_inr": capital,
-        "slippage_pct_each_side": slippage_pct,
+        "capital_inr": capital, "slippage_pct_each_side": slippage_pct,
     })
 
     client = DhanClient(Config.access_token)
-    candles = client.fetch_rolling_options(
-        start_dt, end_exclusive, interval=Config.interval_minutes,
-        expiry_flag=expiry_flag, expiry_code=expiry_code,
-        strike=rolling_strike, option_type=option_type,
+    common = dict(
+        interval=Config.interval_minutes, expiry_flag=expiry_flag,
+        expiry_code=expiry_code, strike=rolling_strike,
     )
+    ce = client.fetch_rolling_options(start_dt, end_exclusive,
+                                      option_type="CE", **common)
+    pe = client.fetch_rolling_options(start_dt, end_exclusive,
+                                      option_type="PE", **common)
 
-    coverage = {
-        "first_candle": str(candles.index.min()),
-        "last_candle": str(candles.index.max()),
-        "candles": int(len(candles)),
-    }
-    if "strike" in candles.columns:
-        known = candles["strike"].dropna()
-        coverage["strike_values"] = sorted(float(x) for x in known.unique())
-        coverage["known_strike_candles"] = int(known.size)
-        coverage["unknown_strike_candles"] = int(candles["strike"].isna().sum())
-        coverage["strike_change_count"] = int(
-            (candles["strike"].ne(candles["strike"].shift())
-             & candles["strike"].notna() & candles["strike"].shift().notna()).sum()
-        )
-    else:
-        coverage["strike_values"] = "not supplied by Dhan"
-    print("Actual candle coverage:", coverage)
+    # Save both legs separately and align them by timestamp for the simulator.
+    coverage = {"CE": coverage_for(ce), "PE": coverage_for(pe)}
+    print("CE coverage:", coverage["CE"])
+    print("PE coverage:", coverage["PE"])
 
-    summary, trade_log = run_backtest(
-        candles, slippage_pct=slippage_pct, capital=capital
+    summary, trade_log = run_dual_backtest(
+        ce, pe, slippage_pct=slippage_pct, capital=capital
     )
     print("\nBACKTEST SUMMARY")
     print(summary)
     print("\nFULL TRADE LOG")
-    if trade_log.empty:
-        print("No qualifying trades in the downloaded candle history.")
-    else:
-        print(trade_log.to_string(index=False))
+    print(trade_log.to_string(index=False) if not trade_log.empty
+          else "No qualifying trades in the downloaded candle history.")
 
-    # Persist the latest completed backtest for the Streamlit dashboard.
     with open("backtest_summary.json", "w", encoding="utf-8") as output:
         json.dump({"summary": summary, "coverage": coverage, "settings": {
             "period_months": months, "slippage_pct_each_side": slippage_pct,
             "capital_inr": capital, "rolling_strike": rolling_strike,
             "expiry_flag": expiry_flag, "expiry_code": expiry_code,
-            "option_type": option_type, "interval_minutes": Config.interval_minutes,
+            "option_types": ["CE", "PE"], "signal_source": "NIFTY spot EMA 9/21",
+            "interval_minutes": Config.interval_minutes,
             "fast_ema": Config.fast_ema, "slow_ema": Config.slow_ema,
         }}, output, indent=2, default=str)
     trade_log.to_csv("backtest_trades.csv", index=False)
-    candles.to_csv("backtest_candles.csv")
-    print("\\nSaved dashboard files: backtest_summary.json, backtest_trades.csv, backtest_candles.csv")
+    ce.to_csv("backtest_ce_candles.csv")
+    pe.to_csv("backtest_pe_candles.csv")
+    ce.join(pe, how="inner", lsuffix="_ce", rsuffix="_pe").to_csv("backtest_candles.csv")
+    print("\nSaved: backtest_summary.json, backtest_trades.csv, backtest_ce_candles.csv, backtest_pe_candles.csv, backtest_candles.csv")
 
-    print("\nDATA / MODEL LIMITATIONS")
-    print(
-        "EMA values and crossover signals reset at each observed strike change. "
-        "Open positions close at the previous candle close when the observed "
-        "strike changes, and entries are blocked on unknown-strike candles. "
-        "This reduces contamination from visible strike rolls. Dhan's rolling "
-        "response does not expose a verified historical expiry/contract ID for "
-        "every candle, so expiry changes without a strike change cannot be "
-        "detected. This remains a rolling-series approximation, not a "
-        "contract-accurate historical execution simulation. It does not model "
-        "expiry settlement, historical lot-size changes, bid/ask spreads, or "
-        "every exchange charge. Do not interpret this as validated live "
-        "strategy performance."
-    )
+    print("\nMODEL NOTES")
+    print("Bullish NIFTY spot EMA crossover buys ATM-2 CE; bearish crossover buys ATM-2 PE.")
+    print("EMA signals use NIFTY spot, not option premium. Option OHLC drives entry, SL and trailing exits.")
+    print("The Dhan rolling series can change contracts; positions are closed when the observed strike changes.")
+    print("Dhan rolling data does not verify historical expiry/contract ID on every candle. This remains an approximation, not a contract-accurate execution simulation.")
+    print("No live orders are placed.")
 
 
 if __name__ == "__main__":
