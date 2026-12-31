@@ -115,7 +115,18 @@ class DhanClient:
                 "and the provider's historical intraday retention limits."
             )
         result = pd.concat(chunks).sort_index()
-        return result[~result.index.duplicated(keep="last")]
+        result = result[~result.index.duplicated(keep="last")]
+        start = pd.Timestamp(start_dt)
+        end = pd.Timestamp(end_dt)
+        if start.tzinfo is None:
+            start = start.tz_localize("Asia/Kolkata")
+        else:
+            start = start.tz_convert("Asia/Kolkata")
+        if end.tzinfo is None:
+            end = end.tz_localize("Asia/Kolkata")
+        else:
+            end = end.tz_convert("Asia/Kolkata")
+        return result[(result.index >= start) & (result.index <= end)]
 
     def fetch_rolling_options(self, start_dt, end_dt, interval=None,
                               expiry_flag="WEEK", expiry_code=1,
@@ -142,7 +153,7 @@ class DhanClient:
             raise ValueError("Unsupported Dhan rolling-option interval.")
 
         cursor = pd.Timestamp(start_dt).date()
-        final_date = pd.Timestamp(end_dt).date()
+        final_date = pd.Timestamp(end_dt).date() + timedelta(days=1)
         chunks = []
         side = "ce" if option_type == "CE" else "pe"
 
@@ -241,6 +252,19 @@ class DhanClient:
         result = result[~result.index.duplicated(keep="last")]
         if result.empty:
             raise DhanDataError("Rolling option response contained no valid OHLC candles.")
+        start = pd.Timestamp(start_dt)
+        end = pd.Timestamp(end_dt)
+        if start.tzinfo is None:
+            start = start.tz_localize("Asia/Kolkata")
+        else:
+            start = start.tz_convert("Asia/Kolkata")
+        if end.tzinfo is None:
+            end = end.tz_localize("Asia/Kolkata")
+        else:
+            end = end.tz_convert("Asia/Kolkata")
+        result = result[(result.index >= start) & (result.index <= end)]
+        if result.empty:
+            raise DhanDataError("No rolling option candles remain inside the requested time window.")
         return result
 
     @staticmethod
