@@ -50,6 +50,7 @@ def run_batch(zip_path, capital=45000.0, slippages=(0.0, 0.25, 0.5, 0.75),
     provider = ZipOptionDataProvider(zip_path)
     expiries = discover_expiries(zip_path)
     rows = []
+    continuity_rows = []
     original_fee = Config.fee_per_trade
     try:
         Config.fee_per_trade = float(round_trip_fees)
@@ -90,6 +91,14 @@ def run_batch(zip_path, capital=45000.0, slippages=(0.0, 0.25, 0.5, 0.75),
                     continuity = validate_trade_continuity(
                         trades, {"CE": ce, "PE": pe}
                     )
+                    for finding in continuity:
+                        for issue in finding["issues"]:
+                            continuity_rows.append({
+                                "expiry": expiry, "strike": strike, "mode": label,
+                                "slippage_pct_each_side": float(slip),
+                                "trade_number": finding["trade_number"],
+                                "issue": issue,
+                            })
                     rows.append({
                         "expiry": expiry, "strike": strike, "first_spot": first_spot,
                         "start": str(common_index.min()), "end": str(common_index.max()),
@@ -115,7 +124,14 @@ def run_batch(zip_path, capital=45000.0, slippages=(0.0, 0.25, 0.5, 0.75),
                     )
     finally:
         Config.fee_per_trade = original_fee
-    return pd.DataFrame(rows)
+    result = pd.DataFrame(rows)
+    details = pd.DataFrame(continuity_rows)
+    details.to_csv("continuity_findings.csv", index=False)
+    print("\\nSaved continuity details: continuity_findings.csv")
+    if not details.empty:
+        print("\\nContinuity issue types:")
+        print(details["issue"].value_counts().to_string())
+    return result
 
 
 def main():
