@@ -39,19 +39,35 @@ def discover_pe_strikes(zip_path, expiry):
     return sorted(strikes)
 
 
-def select_atm_minus_two_strike(spot, strikes):
-    """Choose two listed strike steps below the nearest listed ATM strike."""
+def select_atm_minus_n_strike(spot, strikes, steps_below=2):
+    """Choose N listed strike steps below the nearest listed ATM strike."""
     ladder = sorted({float(value) for value in strikes})
-    if len(ladder) < 3:
-        raise ValueError("At least three listed PE strikes are required for ATM-2 selection.")
+    steps_below = int(steps_below)
+    if steps_below < 0:
+        raise ValueError("steps_below must be zero or greater.")
+    if len(ladder) <= steps_below:
+        raise ValueError(
+            f"At least {steps_below + 1} listed PE strikes are required "
+            f"for ATM-{steps_below} selection."
+        )
     if pd.isna(spot) or float(spot) <= 0:
         raise ValueError("A positive prior NIFTY spot close is required.")
     atm_index = min(range(len(ladder)), key=lambda i: (abs(ladder[i] - float(spot)), ladder[i]))
-    target_index = max(0, atm_index - 2)
+    target_index = max(0, atm_index - steps_below)
     return ladder[target_index]
 
 
-def build_dynamic_pe_frame(index_candles, contract_frames):
+def select_atm_minus_two_strike(spot, strikes):
+    """Choose two listed strike steps below the nearest listed ATM strike."""
+    return select_atm_minus_n_strike(spot, strikes, steps_below=2)
+
+
+def select_atm_minus_one_strike(spot, strikes):
+    """Choose one listed strike step below the nearest listed ATM strike."""
+    return select_atm_minus_n_strike(spot, strikes, steps_below=1)
+
+
+def build_dynamic_pe_frame(index_candles, contract_frames, steps_below=2):
     """Build one selected PE candle per timestamp using only prior spot close.
 
     contract_frames maps strike -> canonical fixed-contract candle DataFrame.
@@ -80,7 +96,7 @@ def build_dynamic_pe_frame(index_candles, contract_frames):
         reference_spot = prior_spot.loc[timestamp]
         if pd.isna(reference_spot):
             continue
-        strike = select_atm_minus_two_strike(reference_spot, strikes)
+        strike = select_atm_minus_n_strike(reference_spot, strikes, steps_below=steps_below)
         contract = lookup[strike]
         if timestamp not in contract.index:
             continue
@@ -138,7 +154,8 @@ def run_comparison(zip_path, capital=45000.0,
             if len(contract_frames) < 3:
                 print(f"SKIP {expiry}: fewer than three usable PE contracts")
                 continue
-            dynamic_pe = build_dynamic_pe_frame(index, contract_frames)
+            dynamic_pe = build_dynamic_pe_frame(index, contract_frames, steps_below=2)
+            dynamic_pe_atm1 = build_dynamic_pe_frame(index, contract_frames, steps_below=1)
             first_spot = float(index["close"].dropna().iloc[0])
             fixed_strike = min(strikes, key=lambda value: abs(value - first_spot))
             fixed_pe = contract_frames.get(fixed_strike)
@@ -147,8 +164,11 @@ def run_comparison(zip_path, capital=45000.0,
                 continue
 
             for slip in slippages:
-                for mode, pe_frame in (("DYNAMIC_ATM_MINUS_2_PE", dynamic_pe),
-                                       ("FIXED_NEAREST_INITIAL_ATM_PE", fixed_pe)):
+                for mode, pe_frame in (
+                    ("DYNAMIC_ATM_MINUS_2_PE", dynamic_pe),
+                    ("DYNAMIC_ATM_MINUS_1_PE", dynamic_pe_atm1),
+                    ("FIXED_NEAREST_INITIAL_ATM_PE", fixed_pe),
+                ):
                     summary, trades = run_dual_backtest(
                         pe_frame, pe_frame, slippage_pct=float(slip),
                         capital=float(capital), trade_sides=("PE",),
@@ -205,7 +225,7 @@ def run_comparison(zip_path, capital=45000.0,
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Compare dynamic ATM-2 PE with fixed initial-ATM PE using ZIP data."
+        description="Compare dynamic ATM-2, ATM-1 and fixed PE using ZIP data."
     )
     parser.add_argument("--zip", dest="zip_path", required=True)
     parser.add_argument("--capital", type=float, default=45000.0)
