@@ -590,3 +590,29 @@ def test_trade_validation_accepts_complete_positive_volume_trade():
     metrics = validated_trade_metrics(trades, findings, 45000)
     assert metrics["validated_trade_count"] == 1
     assert metrics["validated_net_pnl"] == 125.0
+
+
+def test_dual_backtest_side_only_does_not_require_other_side_timestamps():
+    from strategy import run_dual_backtest
+
+    idx = pd.date_range("2026-01-05 09:15", periods=30, freq="5min",
+                        tz="Asia/Kolkata")
+    pe_idx = idx
+    ce_idx = idx[::2]
+    def make_frame(times):
+        return pd.DataFrame({
+            "open": [100.0] * len(times), "high": [101.0] * len(times),
+            "low": [99.0] * len(times), "close": [100.0] * len(times),
+            "strike": [26000.0] * len(times), "spot": [26000.0] * len(times),
+            "volume": [100] * len(times),
+        }, index=times)
+    index = pd.DataFrame({
+        "open": [26000.0] * len(idx), "high": [26010.0] * len(idx),
+        "low": [25990.0] * len(idx), "close": [26000.0] * len(idx),
+    }, index=idx)
+    summary, trades = run_dual_backtest(
+        make_frame(ce_idx), make_frame(pe_idx), trade_sides=("PE",),
+        capital=100000.0, index_candles=index,
+    )
+    assert summary["allowed_option_sides"] == ["PE"]
+    assert isinstance(trades, pd.DataFrame)
