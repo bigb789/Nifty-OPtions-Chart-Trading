@@ -97,6 +97,26 @@ def main():
     summary, trade_log = run_dual_backtest(
         ce, pe, slippage_pct=slippage_pct, capital=capital
     )
+    ce_summary, ce_only_log = run_dual_backtest(
+        ce, pe, slippage_pct=slippage_pct, capital=capital,
+        trade_sides=("CE",),
+    )
+    pe_summary, pe_only_log = run_dual_backtest(
+        ce, pe, slippage_pct=slippage_pct, capital=capital,
+        trade_sides=("PE",),
+    )
+    diagnostics = {"dual_ce_pe": summary, "ce_only": ce_summary,
+                   "pe_only": pe_summary}
+    print("\\nISOLATED SIDE DIAGNOSTICS (each starts with the same capital)")
+    for label, result in diagnostics.items():
+        print(label, {
+            "trades": result["total_trades"],
+            "net_pnl": result["net_pnl"],
+            "win_rate_pct": result["win_rate_pct"],
+            "max_drawdown": result["max_drawdown"],
+            "boundary_exit_pnl": result["strike_boundary_exit_pnl"],
+            "non_boundary_net_pnl": result["non_boundary_net_pnl"],
+        })
     print("\nBACKTEST SUMMARY")
     print(summary)
     print("\nFULL TRADE LOG")
@@ -104,7 +124,7 @@ def main():
           else "No qualifying trades in the downloaded candle history.")
 
     with open("backtest_summary.json", "w", encoding="utf-8") as output:
-        json.dump({"summary": summary, "coverage": coverage, "settings": {
+        json.dump({"summary": summary, "diagnostics": diagnostics, "coverage": coverage, "settings": {
             "period_months": months, "slippage_pct_each_side": slippage_pct,
             "capital_inr": capital, "rolling_strike": rolling_strike,
             "expiry_flag": expiry_flag, "expiry_code": expiry_code,
@@ -113,6 +133,8 @@ def main():
             "fast_ema": Config.fast_ema, "slow_ema": Config.slow_ema,
         }}, output, indent=2, default=str)
     trade_log.to_csv("backtest_trades.csv", index=False)
+    ce_only_log.to_csv("backtest_ce_only_trades.csv", index=False)
+    pe_only_log.to_csv("backtest_pe_only_trades.csv", index=False)
     ce.to_csv("backtest_ce_candles.csv")
     pe.to_csv("backtest_pe_candles.csv")
     ce.join(pe, how="inner", lsuffix="_ce", rsuffix="_pe").to_csv("backtest_candles.csv")
