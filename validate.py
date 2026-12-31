@@ -139,7 +139,9 @@ def main():
     parser = argparse.ArgumentParser(
         description="Validate fixed-contract CSV/ZIP candles and run two-stage parity."
     )
-    source = parser.add_mutually_exclusive_group(required=True)\n    source.add_argument("--csv", help="Local consolidated canonical options CSV export.")\n    source.add_argument("--zip", dest="zip_path", help="Local ZIP archive of per-contract option CSVs.")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--csv", help="Local consolidated canonical options CSV export.")
+    source.add_argument("--zip", dest="zip_path", help="Local ZIP archive of per-contract option CSVs.")
     parser.add_argument("--index-csv", required=True, help="NIFTY index CSV with timestamp/OHLC.")
     parser.add_argument("--expiry", required=True, help="Expiry date YYYY-MM-DD (or YYYYMMDD).")
     parser.add_argument("--strike", required=True, type=float)
