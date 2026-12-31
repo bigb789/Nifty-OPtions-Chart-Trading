@@ -66,8 +66,8 @@ def _summary(log, capital, slippage_pct, skipped, peak_deployed, boundary_exits)
     if not log.empty and "option_type" in log:
         for side in ("CE", "PE"):
             side_log = log.loc[log["option_type"] == side]
-            side_summary[f"{side.toLowerCase()}_trade_count"] = int(len(side_log))
-            side_summary[f"{side.toLowerCase()}_net_pnl"] = round(float(side_log["net_pnl"].sum()), 2)
+            side_summary[f"{side.lower()}_trade_count"] = int(len(side_log))
+            side_summary[f"{side.lower()}_net_pnl"] = round(float(side_log["net_pnl"].sum()), 2)
     return {
         "total_trades": int(len(log)), "net_pnl": round(net, 2),
         "win_rate_pct": round(win_rate, 2), "max_drawdown": round(drawdown, 2),
