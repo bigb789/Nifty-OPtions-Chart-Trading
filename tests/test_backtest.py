@@ -298,3 +298,20 @@ def test_summary_separates_boundary_and_non_boundary_pnl():
     assert summary["ce_net_pnl"] == 600.0
     assert summary["pe_trade_count"] == 1
     assert summary["pe_net_pnl"] == -200.0
+
+
+
+def test_dual_backtest_validates_isolated_trade_sides():
+    from strategy import run_dual_backtest
+
+    idx = pd.date_range("2026-01-05 09:15", periods=2, freq="5min",
+                        tz="Asia/Kolkata")
+    frame = pd.DataFrame({
+        "open": [100.0, 101.0], "high": [102.0, 103.0],
+        "low": [99.0, 100.0], "close": [101.0, 102.0],
+        "strike": [26000.0, 26000.0], "spot": [26000.0, 26010.0],
+    }, index=idx)
+    with pytest.raises(ValueError):
+        run_dual_backtest(frame, frame, trade_sides=())
+    with pytest.raises(ValueError):
+        run_dual_backtest(frame, frame, trade_sides=("CALL",))
