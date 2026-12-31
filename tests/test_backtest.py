@@ -153,7 +153,7 @@ def test_fetch_rolling_options_uses_one_trading_day_and_exclusive_end_date():
     client.session = FakeSession({
         "status": "success",
         "data": {"ce": {
-            "timestamp": [1796096700], "open": [100], "high": [101],
+            "timestamp": [1767584700], "open": [100], "high": [101],
             "low": [99], "close": [100], "volume": [1],
             "strike": [26000], "spot": [26100],
         }, "pe": None},
