@@ -6,7 +6,7 @@ import json
 import pandas as pd
 
 from config import NiftyBacktestConfig as Config
-from data_provider import StoloOptionProvider
+from data_provider import StoloOptionProvider, ZipOptionDataProvider
 from strategy import run_dual_backtest
 
 
@@ -137,11 +137,11 @@ def run_two_stage_parity(ce, pe, index, capital, realistic_slippage_pct,
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Validate fixed-contract Stolo CSV candles and run two-stage parity."
+        description="Validate fixed-contract CSV/ZIP candles and run two-stage parity."
     )
-    parser.add_argument("--csv", required=True, help="Local canonical options CSV export.")
+    source = parser.add_mutually_exclusive_group(required=True)\n    source.add_argument("--csv", help="Local consolidated canonical options CSV export.")\n    source.add_argument("--zip", dest="zip_path", help="Local ZIP archive of per-contract option CSVs.")
     parser.add_argument("--index-csv", required=True, help="NIFTY index CSV with timestamp/OHLC.")
-    parser.add_argument("--expiry", required=True, help="Expiry date YYYY-MM-DD.")
+    parser.add_argument("--expiry", required=True, help="Expiry date YYYY-MM-DD (or YYYYMMDD).")
     parser.add_argument("--strike", required=True, type=float)
     parser.add_argument("--start", required=True)
     parser.add_argument("--end", required=True)
@@ -153,7 +153,7 @@ def main():
     parser.add_argument("--other-fees", type=float, default=20.0)
     args = parser.parse_args()
 
-    provider = StoloOptionProvider(args.csv)
+    provider = ZipOptionDataProvider(args.zip_path) if args.zip_path else StoloOptionProvider(args.csv)
     start, end = _as_ist(args.start), _as_ist(args.end)
     ce = provider.get_contract_candles("NIFTY", args.expiry, args.strike, "CE",
                                        Config.interval_minutes, start, end)
