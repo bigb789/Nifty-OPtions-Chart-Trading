@@ -315,3 +315,55 @@ def test_dual_backtest_validates_isolated_trade_sides():
         run_dual_backtest(frame, frame, trade_sides=())
     with pytest.raises(ValueError):
         run_dual_backtest(frame, frame, trade_sides=("CALL",))
+
+
+
+def test_fetch_intraday_supports_nifty_index_segment_and_instrument():
+    from dhan_client import DhanClient
+
+    client = DhanClient.__new__(DhanClient)
+    client.session = FakeSession({
+        "status": "success",
+        "data": {
+            "timestamp": [1767604500, 1767604800],
+            "open": [26000, 26010], "high": [26020, 26030],
+            "low": [25990, 26000], "close": [26010, 26020],
+            "volume": [0, 0],
+        },
+    })
+    start = datetime(2026, 1, 5, 9, 15, tzinfo=ZoneInfo("Asia/Kolkata"))
+    end = datetime(2026, 1, 5, 9, 25, tzinfo=ZoneInfo("Asia/Kolkata"))
+    frame = client.fetch_intraday(
+        "13", "IDX_I", "INDEX", start, end, interval="5"
+    )
+    assert len(frame) == 2
+    _, body, _ = client.session.calls[0]
+    assert body["securityId"] == "13"
+    assert body["exchangeSegment"] == "IDX_I"
+    assert body["instrument"] == "INDEX"
+    assert body["interval"] == "5"
+
+
+def test_dual_backtest_uses_independent_index_close_for_signals():
+    from strategy import run_dual_backtest
+
+    idx = pd.date_range("2026-01-05 09:15", periods=30, freq="5min",
+                        tz="Asia/Kolkata")
+    options = pd.DataFrame({
+        "open": [100.0] * 30, "high": [101.0] * 30,
+        "low": [99.0] * 30, "close": [100.0] * 30,
+        "strike": [26000.0] * 30, "spot": [999.0] * 30,
+    }, index=idx)
+    index = pd.DataFrame({
+        "open": [26000.0] * 30, "high": [26010.0] * 30,
+        "low": [25990.0] * 30, "close": [26000.0] * 30,
+    }, index=idx)
+    summary, _ = run_dual_backtest(
+        options, options, capital=100000.0, index_candles=index
+    )
+    assert summary["signal_source"] == "NIFTY 50 index candles"
+    with pytest.raises(ValueError, match="No matching timestamps"):
+        run_dual_backtest(
+            options, options, capital=100000.0,
+            index_candles=index.iloc[:0],
+        )
