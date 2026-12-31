@@ -35,5 +35,5 @@ def test_dynamic_frame_uses_previous_spot_close_not_current_close():
     dynamic = build_dynamic_pe_frame(index, frames)
     # First row uses first close only to seed the selector; subsequent rows
     # must use the prior bar's close, not the current bar's close.
-    assert dynamic["strike"].tolist() == [24000, 24050, 24150]
+    assert dynamic["strike"].tolist() == [24000, 24000, 24100]
     assert dynamic["selection_reference_spot"].tolist() == [24100, 24100, 24200]
