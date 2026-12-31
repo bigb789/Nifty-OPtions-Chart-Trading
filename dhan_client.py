@@ -159,7 +159,10 @@ class DhanClient:
                     "expiryCode": int(expiry_code),
                     "strike": strike,
                     "drvOptionType": "CALL" if option_type == "CE" else "PUT",
-                    "requiredData": ["open", "high", "low", "close", "volume"],
+                    "requiredData": [
+                        "open", "high", "low", "close",
+                        "volume", "strike", "spot", "oi", "iv",
+                    ],
                     "fromDate": cursor.strftime("%Y-%m-%d"),
                     "toDate": next_date.strftime("%Y-%m-%d"),
                 }
@@ -203,7 +206,7 @@ class DhanClient:
                     # Dhan may omit optional series or return fewer values for
                     # volume/strike/spot. Align them to timestamp rows instead
                     # of letting pandas fail with "All arrays must be same length".
-                    for key in ("volume", "strike", "spot"):
+                    for key in ("volume", "strike", "spot", "oi", "iv"):
                         values = leg.get(key)
                         if values is not None:
                             values = list(values)
@@ -213,7 +216,7 @@ class DhanClient:
                     frame["timestamp"] = pd.to_datetime(
                         pd.to_numeric(frame["timestamp"]), unit="s", utc=True
                     ).dt.tz_convert("Asia/Kolkata")
-                    for column in ("open", "high", "low", "close", "volume", "strike", "spot"):
+                    for column in ("open", "high", "low", "close", "volume", "strike", "spot", "oi", "iv"):
                         if column in frame:
                             frame[column] = pd.to_numeric(frame[column], errors="coerce")
                     frame = frame.dropna(
