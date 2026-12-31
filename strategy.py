@@ -115,8 +115,14 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
         renamed = data[list(selected)].copy()
         return renamed.rename(columns={c: f"{prefix}_{c}" for c in renamed.columns})
 
-    data = side_frame(call_candles, "ce").join(
-        side_frame(put_candles, "pe"), how="inner")
+    ce_data = side_frame(call_candles, "ce")
+    pe_data = side_frame(put_candles, "pe")
+    if allowed_sides == {"CE"}:
+        data = ce_data.copy()
+    elif allowed_sides == {"PE"}:
+        data = pe_data.copy()
+    else:
+        data = ce_data.join(pe_data, how="inner")
     data = data.sort_index()
     if index_candles is not None:
         required_index = {"open", "high", "low", "close"}
@@ -152,7 +158,10 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
                 "No matching timestamps between NIFTY index candles and CE/PE options."
             )
     else:
-        data["spot"] = data["ce_spot"].combine_first(data["pe_spot"])
+        spot_columns = [column for column in ("ce_spot", "pe_spot") if column in data.columns]
+        if not spot_columns:
+            raise ValueError("Option data has no spot field and no independent index candles.")
+        data["spot"] = data[spot_columns].bfill(axis=1).iloc[:, 0]
         data["ema_fast"] = data["spot"].ewm(
             span=Config.fast_ema, adjust=False, min_periods=Config.fast_ema).mean()
         data["ema_slow"] = data["spot"].ewm(
@@ -207,7 +216,8 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
                 exit_fill = max(0.0, float(exit_raw) * (1.0 - slip))
                 pnl = (exit_fill - position["entry"]) * position["quantity"] - Config.fee_per_trade
                 trades.append({
-                    "entry_time": position["entry_time"], "exit_time": ts,
+                    "entry_time": position["entry_time"],
+                    "exit_time": prev.name if reason == "Session boundary" else ts,
                     "option_type": position["option_type"], "strike": position["strike"],
                     "entry": round(position["entry"], 2),
                     "peak": round(position["peak"], 2),
