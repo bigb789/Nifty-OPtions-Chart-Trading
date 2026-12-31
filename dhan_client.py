@@ -110,8 +110,9 @@ class DhanClient:
         if not chunks:
             raise DhanDataError(
                 f"No candles returned for securityId={security_id}. "
-                "The selected option contract may not have existed for the "
-                "full 90-day lookback or may no longer be active."
+                "The instrument may not have data for the requested range. "
+                "Check security ID, segment, instrument type, API entitlement, "
+                "and the provider's historical intraday retention limits."
             )
         result = pd.concat(chunks).sort_index()
         return result[~result.index.duplicated(keep="last")]
