@@ -167,15 +167,18 @@ def run_comparison(zip_path, capital=45000.0,
             for slip in slippages:
                 for execution_model in ("uniform", "premium_liquidity"):
                     for mode, pe_frame in (
-                    ("DYNAMIC_ATM_MINUS_2_PE", dynamic_pe),
-                    ("DYNAMIC_ATM_MINUS_1_PE", dynamic_pe_atm1),
-                    ("FIXED_NEAREST_INITIAL_ATM_PE", fixed_pe),
-                ):
+                        ("DYNAMIC_ATM_MINUS_2_PE", dynamic_pe),
+                        ("DYNAMIC_ATM_MINUS_1_PE", dynamic_pe_atm1),
+                        ("FIXED_NEAREST_INITIAL_ATM_PE", fixed_pe),
+                    ):
                         summary, trades = run_dual_backtest(
                             pe_frame, pe_frame, slippage_pct=float(slip),
                             capital=float(capital), trade_sides=("PE",),
                             index_candles=index, execution_model=execution_model,
-                            min_entry_volume=(min_entry_volume if execution_model == "premium_liquidity" else 0.0),
+                            min_entry_volume=(
+                                min_entry_volume
+                                if execution_model == "premium_liquidity" else 0.0
+                            ),
                         )
                         validation_frame = pe_frame.copy()
                         if "timestamp" not in validation_frame.columns:
@@ -190,9 +193,8 @@ def run_comparison(zip_path, capital=45000.0,
                         for finding in continuity:
                             for issue in finding["issues"]:
                                 findings_rows.append({
-                                    "expiry": expiry, "mode": mode,
-                        "execution_model": execution_model,
-                        "min_entry_volume": float(min_entry_volume) if execution_model == "premium_liquidity" else 0.0,
+                                    "expiry": expiry,
+                                    "mode": mode,
                                     "execution_model": execution_model,
                                     "slippage_pct_each_side": float(slip),
                                     "trade_number": finding["trade_number"],
@@ -200,23 +202,30 @@ def run_comparison(zip_path, capital=45000.0,
                                 })
                         metrics = validated_trade_metrics(trades, continuity, capital)
                         rows.append({
-                        "expiry": expiry, "mode": mode,
-                        "fixed_baseline_strike": fixed_strike,
-                        "available_pe_strikes": len(contract_frames),
-                        "slippage_pct_each_side": float(slip),
-                        "fees_per_completed_trade": float(fees),
-                        "raw_trades": metrics["raw_trade_count"],
-                        "validated_trades": metrics["validated_trade_count"],
-                        "invalid_trades": metrics["invalid_trade_count"],
-                        "validated_net_pnl": metrics["validated_net_pnl"],
-                        "validated_return_pct": metrics["validated_return_pct"],
-                        "validated_win_rate_pct": metrics["validated_win_rate_pct"],
-                        "validated_max_drawdown": metrics["validated_max_drawdown"],
-                        "raw_net_pnl": summary["net_pnl"],
-                        "continuity_valid": len(continuity) == 0,
-                    })
+                            "expiry": expiry,
+                            "mode": mode,
+                            "execution_model": execution_model,
+                            "min_entry_volume": (
+                                float(min_entry_volume)
+                                if execution_model == "premium_liquidity" else 0.0
+                            ),
+                            "fixed_baseline_strike": fixed_strike,
+                            "available_pe_strikes": len(contract_frames),
+                            "slippage_pct_each_side": float(slip),
+                            "fees_per_completed_trade": float(fees),
+                            "raw_trades": metrics["raw_trade_count"],
+                            "validated_trades": metrics["validated_trade_count"],
+                            "invalid_trades": metrics["invalid_trade_count"],
+                            "validated_net_pnl": metrics["validated_net_pnl"],
+                            "validated_return_pct": metrics["validated_return_pct"],
+                            "validated_win_rate_pct": metrics["validated_win_rate_pct"],
+                            "validated_max_drawdown": metrics["validated_max_drawdown"],
+                            "raw_net_pnl": summary["net_pnl"],
+                            "continuity_valid": len(continuity) == 0,
+                        })
                         print(
-                            f"{expiry} {mode} model={execution_model} slip={slip:.2f}% "
+                            f"{expiry} {mode} model={execution_model} "
+                            f"slip={slip:.2f}% "
                             f"valid={metrics['validated_trade_count']}/"
                             f"{metrics['raw_trade_count']} "
                             f"P&L={metrics['validated_net_pnl']:.2f}"
