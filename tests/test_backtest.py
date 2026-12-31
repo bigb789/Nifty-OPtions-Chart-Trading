@@ -276,3 +276,25 @@ def test_all_missing_strike_metadata_does_not_block_all_entries():
     assert summary["strike_metadata_available"] is False
     assert summary["unknown_strike_candles"] == 50
     assert not log.empty
+
+
+
+def test_summary_separates_boundary_and_non_boundary_pnl():
+    from strategy import _summary
+
+    log = pd.DataFrame([
+        {"reason": "Strike boundary (rolling series)", "net_pnl": 500.0,
+         "option_type": "CE"},
+        {"reason": "Trailing SL", "net_pnl": -200.0,
+         "option_type": "PE"},
+        {"reason": "Trailing SL", "net_pnl": 100.0,
+         "option_type": "CE"},
+    ])
+    summary = _summary(log, 45000.0, 0.5, 0, 10000.0, 1)
+    assert summary["strike_boundary_exit_pnl"] == 500.0
+    assert summary["non_boundary_trade_count"] == 2
+    assert summary["non_boundary_net_pnl"] == -100.0
+    assert summary["ce_trade_count"] == 2
+    assert summary["ce_net_pnl"] == 600.0
+    assert summary["pe_trade_count"] == 1
+    assert summary["pe_net_pnl"] == -200.0
