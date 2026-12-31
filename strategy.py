@@ -87,7 +87,8 @@ def _summary(log, capital, slippage_pct, skipped, peak_deployed, boundary_exits)
 
 
 def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
-                      capital=100000.0, trade_sides=("CE", "PE")):
+                      capital=100000.0, trade_sides=("CE", "PE"),
+                      index_candles=None):
     """Use NIFTY spot EMA crossovers; buy CE on bullish and PE on bearish crosses.
 
     Option OHLC is used only for fills/risk management. A position is closed
@@ -112,7 +113,29 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
     data = side_frame(call_candles, "ce").join(
         side_frame(put_candles, "pe"), how="inner")
     data = data.sort_index()
-    data["spot"] = data["ce_spot"].combine_first(data["pe_spot"])
+    if index_candles is not None:
+        required_index = {"open", "high", "low", "close"}
+        missing_index = required_index.difference(index_candles.columns)
+        if missing_index:
+            raise ValueError(
+                "NIFTY index data missing columns: "
+                + ", ".join(sorted(missing_index))
+            )
+        index_data = index_candles[["open", "high", "low", "close"]].copy()
+        index_data = index_data.sort_index()
+        index_data = index_data[~index_data.index.duplicated(keep="last")]
+        data = data.join(
+            index_data[["close"]].rename(columns={"close": "index_close"}),
+            how="inner",
+        )
+        data["spot"] = pd.to_numeric(data["index_close"], errors="coerce")
+        data = data.dropna(subset=["spot"])
+        if data.empty:
+            raise ValueError(
+                "No matching timestamps between NIFTY index candles and CE/PE options."
+            )
+    else:
+        data["spot"] = data["ce_spot"].combine_first(data["pe_spot"])
     data["ema_fast"] = data["spot"].ewm(
         span=Config.fast_ema, adjust=False, min_periods=Config.fast_ema).mean()
     data["ema_slow"] = data["spot"].ewm(
@@ -224,6 +247,10 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
     log = pd.DataFrame(trades, columns=columns)
     summary = _summary(log, capital, slippage_pct, skipped, peak_deployed, boundary_exits)
     summary["allowed_option_sides"] = sorted(allowed_sides)
+    summary["signal_source"] = (
+        "NIFTY 50 index candles" if index_candles is not None
+        else "Rolling-option spot field (legacy fallback)"
+    )
     return summary, log
 
 
