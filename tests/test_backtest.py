@@ -119,7 +119,7 @@ def test_fetch_rolling_options_parses_call_leg_and_uses_relative_strike():
         "status": "success",
         "data": {
             "ce": {
-                "timestamp": [1767000000, 1767000300],
+                "timestamp": [1796096700, 1796097000],
                 "open": [100, 101], "high": [103, 104],
                 "low": [99, 100], "close": [102, 103],
                 "volume": [1000, 1100], "strike": [26000, 26000],
@@ -153,7 +153,7 @@ def test_fetch_rolling_options_uses_one_trading_day_and_exclusive_end_date():
     client.session = FakeSession({
         "status": "success",
         "data": {"ce": {
-            "timestamp": [1767000000], "open": [100], "high": [101],
+            "timestamp": [1796096700], "open": [100], "high": [101],
             "low": [99], "close": [100], "volume": [1],
             "strike": [26000], "spot": [26100],
         }, "pe": None},
@@ -181,7 +181,7 @@ def test_fetch_rolling_options_handles_short_optional_arrays():
     client.session = FakeSession({
         "status": "success",
         "data": {"ce": {
-            "timestamp": [1767000000, 1767000300],
+            "timestamp": [1796096700, 1796097000],
             "open": [100, 101], "high": [103, 104],
             "low": [99, 100], "close": [102, 103],
             "volume": [1000],
@@ -325,7 +325,7 @@ def test_fetch_intraday_supports_nifty_index_segment_and_instrument():
     client.session = FakeSession({
         "status": "success",
         "data": {
-            "timestamp": [1767604500, 1767604800],
+            "timestamp": [1767584700, 1767585000],
             "open": [26000, 26010], "high": [26020, 26030],
             "low": [25990, 26000], "close": [26010, 26020],
             "volume": [0, 0],
