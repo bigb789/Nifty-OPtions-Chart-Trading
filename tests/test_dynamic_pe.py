@@ -64,5 +64,5 @@ def test_dynamic_atm_one_frame_uses_previous_spot_close():
             "option_type": ["PE"] * 3,
         }, index=idx)
     dynamic = build_dynamic_pe_frame(index, frames, steps_below=1)
-    assert dynamic["strike"].tolist() == [24050, 24050, 24100]
+    assert dynamic["strike"].tolist() == [24050, 24050, 24150]
     assert dynamic["selection_reference_spot"].tolist() == [24100, 24100, 24200]
