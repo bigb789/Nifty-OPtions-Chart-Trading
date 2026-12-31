@@ -154,8 +154,15 @@ def run_comparison(zip_path, capital=45000.0,
                         capital=float(capital), trade_sides=("PE",),
                         index_candles=index,
                     )
+                    validation_frame = pe_frame.copy()
+                    if "timestamp" not in validation_frame.columns:
+                        validation_frame = validation_frame.reset_index()
+                        if "timestamp" not in validation_frame.columns:
+                            validation_frame = validation_frame.rename(
+                                columns={validation_frame.columns[0]: "timestamp"}
+                            )
                     continuity = validate_trade_continuity(
-                        trades, {"CE": pe_frame, "PE": pe_frame}
+                        trades, {"CE": validation_frame, "PE": validation_frame}
                     )
                     for finding in continuity:
                         for issue in finding["issues"]:
