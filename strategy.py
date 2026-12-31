@@ -6,7 +6,11 @@ from config import NiftyBacktestConfig as Config
 
 def add_indicators(candles):
     data = candles.copy().sort_index()
-    if "strike" in data.columns:
+    strike_data_available = (
+        "strike" in data.columns
+        and pd.to_numeric(data["strike"], errors="coerce").notna().any()
+    )
+    if strike_data_available:
         strike = pd.to_numeric(data["strike"], errors="coerce")
         changed = strike.ne(strike.shift()) | strike.isna() | strike.shift().isna()
         data["contract_segment"] = changed.cumsum().astype(int)
@@ -43,7 +47,7 @@ def add_indicators(candles):
         same_segment & (data["ema_fast"] < data["ema_slow"])
         & (data["ema_fast"].shift(1) >= data["ema_slow"].shift(1))
     )
-    if "strike" in data.columns:
+    if strike_data_available:
         data.loc[~data["contract_known"], ["cross_up", "cross_down"]] = False
     return data
 
@@ -75,7 +79,12 @@ def run_backtest(candles, quantity=None, slippage_pct=0.0, capital=100000.0):
         raise ValueError("quantity must be greater than zero.")
 
     data = add_indicators(candles)
-    has_strike = "strike" in candles.columns
+    # Dhan can include an optional strike column filled entirely with nulls.
+    # Treat that as unavailable metadata, not as a reason to block every trade.
+    has_strike = (
+        "strike" in candles.columns
+        and pd.to_numeric(candles["strike"], errors="coerce").notna().any()
+    )
     slip_rate = float(slippage_pct) / 100.0
     trades, position = [], None
     previous_day = None
@@ -184,7 +193,8 @@ def run_backtest(candles, quantity=None, slippage_pct=0.0, capital=100000.0):
         "max_capital_deployed": round(peak_capital_deployed, 2),
         "entries_skipped_insufficient_capital": skipped_for_capital,
         "strike_boundary_exits": contract_boundary_exits,
-        "strike_boundary_protection": has_strike,
+        "strike_boundary_protection": bool(has_strike),
+        "strike_metadata_available": bool(has_strike),
         "unknown_strike_candles": int(data["contract_known"].eq(False).sum())
             if has_strike else int(len(data)),
     }
