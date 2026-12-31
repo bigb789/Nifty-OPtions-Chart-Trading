@@ -107,7 +107,7 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
         missing = required.difference(frame.columns)
         if missing:
             raise ValueError(f"{prefix} data missing columns: {sorted(missing)}")
-        selected = list(required)
+        selected = set(required)
         data = frame.copy()
         if "volume" not in data.columns:
             data["volume"] = pd.NA
