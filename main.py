@@ -69,12 +69,12 @@ def main():
     end_exclusive = end_dt.replace(hour=0, minute=0, second=0, microsecond=0)
     rolling_strike, expiry_flag, expiry_code = "ATM-2", "WEEK", 1
 
-    print(f"\nFetching {months}-month NIFTY rolling CE and PE history...")
+    print(f"\nFetching {months}-month NIFTY index and rolling CE/PE history...")
     print({
         "underlying_security_id": Config.underlying_security_id,
         "expiry_type": expiry_flag, "expiry_selection": "near",
         "rolling_strike": rolling_strike, "option_types": ["CE", "PE"],
-        "signal_source": "NIFTY spot EMA 9/21",
+        "signal_source": "Independent NIFTY 50 index candles EMA 9/21",
         "interval_minutes": Config.interval_minutes,
         "capital_inr": capital, "slippage_pct_each_side": slippage_pct,
     })
@@ -84,26 +84,44 @@ def main():
         interval=Config.interval_minutes, expiry_flag=expiry_flag,
         expiry_code=expiry_code, strike=rolling_strike,
     )
+    index_candles = client.fetch_intraday(
+        Config.underlying_security_id,
+        Config.underlying_exchange_segment,
+        "INDEX",
+        start_dt,
+        end_exclusive,
+        interval=Config.interval_minutes,
+    )
     ce = client.fetch_rolling_options(start_dt, end_exclusive,
                                       option_type="CE", **common)
     pe = client.fetch_rolling_options(start_dt, end_exclusive,
                                       option_type="PE", **common)
 
     # Save both legs separately and align them by timestamp for the simulator.
-    coverage = {"CE": coverage_for(ce), "PE": coverage_for(pe)}
+    coverage = {
+        "NIFTY_INDEX": {
+            "first_candle": str(index_candles.index.min()),
+            "last_candle": str(index_candles.index.max()),
+            "candles": int(len(index_candles)),
+        },
+        "CE": coverage_for(ce),
+        "PE": coverage_for(pe),
+    }
+    print("NIFTY index coverage:", coverage["NIFTY_INDEX"])
     print("CE coverage:", coverage["CE"])
     print("PE coverage:", coverage["PE"])
 
     summary, trade_log = run_dual_backtest(
-        ce, pe, slippage_pct=slippage_pct, capital=capital
+        ce, pe, slippage_pct=slippage_pct, capital=capital,
+        index_candles=index_candles,
     )
     ce_summary, ce_only_log = run_dual_backtest(
         ce, pe, slippage_pct=slippage_pct, capital=capital,
-        trade_sides=("CE",),
+        trade_sides=("CE",), index_candles=index_candles,
     )
     pe_summary, pe_only_log = run_dual_backtest(
         ce, pe, slippage_pct=slippage_pct, capital=capital,
-        trade_sides=("PE",),
+        trade_sides=("PE",), index_candles=index_candles,
     )
     diagnostics = {"dual_ce_pe": summary, "ce_only": ce_summary,
                    "pe_only": pe_summary}
@@ -128,21 +146,22 @@ def main():
             "period_months": months, "slippage_pct_each_side": slippage_pct,
             "capital_inr": capital, "rolling_strike": rolling_strike,
             "expiry_flag": expiry_flag, "expiry_code": expiry_code,
-            "option_types": ["CE", "PE"], "signal_source": "NIFTY spot EMA 9/21",
+            "option_types": ["CE", "PE"], "signal_source": "Independent NIFTY 50 index candles EMA 9/21",
             "interval_minutes": Config.interval_minutes,
             "fast_ema": Config.fast_ema, "slow_ema": Config.slow_ema,
         }}, output, indent=2, default=str)
     trade_log.to_csv("backtest_trades.csv", index=False)
     ce_only_log.to_csv("backtest_ce_only_trades.csv", index=False)
     pe_only_log.to_csv("backtest_pe_only_trades.csv", index=False)
+    index_candles.to_csv("backtest_nifty_index_candles.csv")
     ce.to_csv("backtest_ce_candles.csv")
     pe.to_csv("backtest_pe_candles.csv")
     ce.join(pe, how="inner", lsuffix="_ce", rsuffix="_pe").to_csv("backtest_candles.csv")
     print("\nSaved: backtest_summary.json, backtest_trades.csv, backtest_ce_candles.csv, backtest_pe_candles.csv, backtest_candles.csv")
 
     print("\nMODEL NOTES")
-    print("Bullish NIFTY spot EMA crossover buys ATM-2 CE; bearish crossover buys ATM-2 PE.")
-    print("EMA signals use NIFTY spot, not option premium. Option OHLC drives entry, SL and trailing exits.")
+    print("Bullish crossover on independently downloaded NIFTY 50 index candles buys ATM-2 CE; bearish crossover buys ATM-2 PE.")
+    print("EMA signals use the actual NIFTY index close. Option OHLC drives entry, SL and trailing exits.")
     print("The Dhan rolling series can change contracts; positions are closed when the observed strike changes.")
     print("Dhan rolling data does not verify historical expiry/contract ID on every candle. This remains an approximation, not a contract-accurate execution simulation.")
     print("No live orders are placed.")
