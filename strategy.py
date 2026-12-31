@@ -284,7 +284,11 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
                 strike = row[f"{prefix}_strike"]
                 option_open = row[f"{prefix}_open"]
                 volume = row.get(f"{prefix}_volume", pd.NA)
-                volume_ok = pd.notna(volume) and float(volume) >= float(min_entry_volume)
+                volume_ok = (
+                    (pd.isna(volume) and execution_model == "uniform"
+                     and float(min_entry_volume) == 0.0)
+                    or (pd.notna(volume) and float(volume) >= float(min_entry_volume))
+                )
                 if pd.notna(strike) and pd.notna(option_open) and volume_ok:
                     raw_entry = float(option_open)
                     entry_slip_pct = _effective_slippage_pct(
@@ -329,7 +333,8 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
         })
 
     columns = ["entry_time", "exit_time", "option_type", "strike", "entry",
-               "peak", "exit", "qty", "reason", "net_pnl"]
+               "peak", "exit", "qty", "reason", "net_pnl",
+               "entry_slippage_pct", "exit_slippage_pct", "execution_model"]
     log = pd.DataFrame(trades, columns=columns)
     summary = _summary(log, capital, slippage_pct, skipped, peak_deployed, boundary_exits)
     summary["allowed_option_sides"] = sorted(allowed_sides)
