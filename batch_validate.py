@@ -10,7 +10,7 @@ import zipfile
 
 import pandas as pd
 
-from validate import validate_trade_continuity
+from validate import validate_trade_continuity, validated_trade_metrics
 from config import NiftyBacktestConfig as Config
 from data_provider import ZipOptionDataProvider
 from strategy import run_dual_backtest
@@ -99,16 +99,21 @@ def run_batch(zip_path, capital=45000.0, slippages=(0.0, 0.25, 0.5, 0.75),
                                 "trade_number": finding["trade_number"],
                                 "issue": issue,
                             })
+                    validated = validated_trade_metrics(trades, continuity, capital)
                     rows.append({
                         "expiry": expiry, "strike": strike, "first_spot": first_spot,
                         "start": str(common_index.min()), "end": str(common_index.max()),
                         "mode": label, "slippage_pct_each_side": float(slip),
                         "round_trip_fees_per_trade": float(round_trip_fees),
-                        "trades": summary["total_trades"],
-                        "net_pnl": summary["net_pnl"],
-                        "return_pct": summary["return_on_capital_pct"],
-                        "win_rate_pct": summary["win_rate_pct"],
-                        "max_drawdown": summary["max_drawdown"],
+                        "trades": validated["validated_trade_count"],
+                        "raw_trades": validated["raw_trade_count"],
+                        "invalid_trades": validated["invalid_trade_count"],
+                        "net_pnl": validated["validated_net_pnl"],
+                        "return_pct": validated["validated_return_pct"],
+                        "win_rate_pct": validated["validated_win_rate_pct"],
+                        "max_drawdown": validated["validated_max_drawdown"],
+                        "raw_net_pnl": summary["net_pnl"],
+                        "raw_return_pct": summary["return_on_capital_pct"],
                         "skipped_entries": summary["entries_skipped_insufficient_capital"],
                         "ce_pnl": summary.get("ce_net_pnl", 0.0),
                         "pe_pnl": summary.get("pe_net_pnl", 0.0),
@@ -118,9 +123,11 @@ def run_batch(zip_path, capital=45000.0, slippages=(0.0, 0.25, 0.5, 0.75),
                     })
                     print(
                         f"{expiry} strike={strike:g} {label} slip={slip:.2f}% "
-                        f"trades={summary['total_trades']} "
-                        f"P&L={summary['net_pnl']:.2f} "
-                        f"DD={summary['max_drawdown']:.2f}"
+                        f"valid={validated['validated_trade_count']}/"
+                        f"{validated['raw_trade_count']} "
+                        f"invalid={validated['invalid_trade_count']} "
+                        f"P&L={validated['validated_net_pnl']:.2f} "
+                        f"DD={validated['validated_max_drawdown']:.2f}"
                     )
     finally:
         Config.fee_per_trade = original_fee
