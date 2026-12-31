@@ -486,7 +486,7 @@ def test_zip_option_provider_reads_fixed_contract_joins_spot_and_resamples(tmp_p
     assert frame["option_type"].unique().tolist() == ["CE"]
     assert frame["open"].tolist() == [100, 105]
     assert frame["close"].tolist() == [105, 110]
-    assert frame["volume"].tolist() == [50, 0]
+    assert frame["volume"].tolist() == [50, 40]
     assert frame["spot"].tolist() == [25004, 25009]
 
 
