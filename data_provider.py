@@ -151,7 +151,7 @@ class ZipOptionDataProvider:
     """
 
     _contract_pattern = re.compile(
-        r"(?P<strike>\\d+(?:\\.\\d+)?)(?P<side>CE|PE)_(?P<expiry>\\d{8})\\.csv$",
+        r"(?P<strike>\d+(?:\.\d+)?)(?P<side>CE|PE)_(?P<expiry>\d{8})\.csv$",
         re.IGNORECASE,
     )
 
