@@ -87,7 +87,7 @@ def _summary(log, capital, slippage_pct, skipped, peak_deployed, boundary_exits)
 
 
 def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
-                      capital=100000.0):
+                      capital=100000.0, trade_sides=("CE", "PE")):
     """Use NIFTY spot EMA crossovers; buy CE on bullish and PE on bearish crosses.
 
     Option OHLC is used only for fills/risk management. A position is closed
@@ -97,6 +97,9 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
         raise ValueError("slippage_pct must be between 0 and 100.")
     if capital <= 0:
         raise ValueError("capital must be greater than zero.")
+    allowed_sides = {str(side).upper() for side in trade_sides}
+    if not allowed_sides or not allowed_sides.issubset({"CE", "PE"}):
+        raise ValueError("trade_sides must contain CE, PE, or both.")
 
     def side_frame(frame, prefix):
         required = {"open", "high", "low", "close", "strike", "spot"}
@@ -181,7 +184,7 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
                 side = "PE"
             else:
                 side = None
-            if side:
+            if side and side in allowed_sides:
                 prefix = "ce" if side == "CE" else "pe"
                 strike = row[f"{prefix}_strike"]
                 option_open = row[f"{prefix}_open"]
