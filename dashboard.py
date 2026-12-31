@@ -155,6 +155,13 @@ else:
     st.warning("The latest run completed with no qualifying trades.")
 
 st.subheader("Data coverage and model safeguards")
+index_coverage = coverage.get("NIFTY_INDEX", {})
+st.markdown("**NIFTY 50 index signal data**")
+ix1, ix2, ix3 = st.columns(3)
+ix1.metric("Index candles", int(index_coverage.get("candles", 0)))
+ix2.write("First candle: " + str(index_coverage.get("first_candle", "Not available")))
+ix3.write("Last candle: " + str(index_coverage.get("last_candle", "Not available")))
+st.write("Signal source:", summary.get("signal_source", settings.get("signal_source", "Not reported")))
 coverage_cols = st.columns(4)
 for side in ("CE", "PE"):
     side_coverage = coverage.get(side, {})
