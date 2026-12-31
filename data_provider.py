@@ -211,7 +211,18 @@ class ZipOptionDataProvider:
                     raise ValueError(f"{member} contains invalid timestamps.")
                 frame["timestamp"] = frame["timestamp"].apply(_as_ist)
                 if "contract_expiry" in frame.columns:
-                    actual_expiry = pd.to_datetime(frame["contract_expiry"], errors="coerce").dropna()
+                    raw_expiry = frame["contract_expiry"].astype("string").str.strip()
+                    compact_mask = raw_expiry.str.fullmatch(r"\\d{8}", na=False)
+                    actual_expiry = pd.Series(pd.NaT, index=frame.index, dtype="datetime64[ns]")
+                    if compact_mask.any():
+                        actual_expiry.loc[compact_mask] = pd.to_datetime(
+                            raw_expiry.loc[compact_mask], format="%Y%m%d", errors="coerce"
+                        )
+                    if (~compact_mask).any():
+                        actual_expiry.loc[~compact_mask] = pd.to_datetime(
+                            raw_expiry.loc[~compact_mask], errors="coerce"
+                        )
+                    actual_expiry = actual_expiry.dropna()
                     if not actual_expiry.empty and actual_expiry.dt.strftime("%Y%m%d").ne(file_expiry).any():
                         raise ValueError(f"{member} contract_expiry disagrees with its filename.")
                 frame["expiry"] = pd.Timestamp(file_expiry).date()
