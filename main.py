@@ -6,6 +6,7 @@ import pandas as pd
 
 from config import NiftyBacktestConfig as Config
 from dhan_client import DhanClient
+from data_provider import DhanOptionProvider
 from strategy import run_dual_backtest
 
 
@@ -99,10 +100,17 @@ def main():
         end_dt,
         interval=Config.interval_minutes,
     )
-    ce = client.fetch_rolling_options(start_dt, end_dt,
-                                      option_type="CE", **common)
-    pe = client.fetch_rolling_options(start_dt, end_dt,
-                                      option_type="PE", **common)
+    option_provider = DhanOptionProvider(
+        client=client, expiry_flag=expiry_flag, expiry_code=expiry_code
+    )
+    ce = option_provider.get_contract_candles(
+        "NIFTY", expiry=None, strike=rolling_strike, option_type="CE",
+        interval=Config.interval_minutes, start=start_dt, end=end_dt,
+    )
+    pe = option_provider.get_contract_candles(
+        "NIFTY", expiry=None, strike=rolling_strike, option_type="PE",
+        interval=Config.interval_minutes, start=start_dt, end=end_dt,
+    )
 
     # Save both legs separately and align them by timestamp for the simulator.
     coverage = {
@@ -169,7 +177,7 @@ def main():
     print("\nMODEL NOTES")
     print("Bullish crossover on independently downloaded NIFTY 50 index candles buys ATM-2 CE; bearish crossover buys ATM-2 PE.")
     print("EMA signals use the actual NIFTY index close. Option OHLC drives entry, SL and trailing exits.")
-    print("The Dhan rolling series can change contracts; positions are closed when the observed strike changes.")
+    print("Dhan provider is a rolling-series adapter; contract_id and expiry remain unverified.")
     print("Dhan rolling data does not verify historical expiry/contract ID on every candle. This remains an approximation, not a contract-accurate execution simulation.")
     print("No live orders are placed.")
 
