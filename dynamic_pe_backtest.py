@@ -19,7 +19,7 @@ from validate import validate_trade_continuity, validated_trade_metrics
 
 
 CONTRACT_RE = re.compile(
-    r"(?P<strike>\\d+(?:\\.\\d+)?)(?P<side>CE|PE)_(?P<expiry>\\d{8})\\.csv$",
+    r"(?P<strike>\d+(?:\.\d+)?)(?P<side>CE|PE)_(?P<expiry>\d{8})\.csv$",
     re.IGNORECASE,
 )
 
@@ -213,7 +213,7 @@ def main():
     if results.empty:
         raise SystemExit("No dynamic PE comparison results generated.")
     results.to_csv(args.output, index=False)
-    print("\\nSummary by mode and slippage:")
+    print("\nSummary by mode and slippage:")
     print(results.groupby(["mode", "slippage_pct_each_side"])["validated_net_pnl"]
           .agg(["count", "mean", "median", "sum"]).round(2).to_string())
     print("Saved:", args.output)
