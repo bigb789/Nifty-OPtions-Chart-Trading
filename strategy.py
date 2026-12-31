@@ -107,7 +107,12 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
         missing = required.difference(frame.columns)
         if missing:
             raise ValueError(f"{prefix} data missing columns: {sorted(missing)}")
-        renamed = frame[list(required)].copy()
+        selected = list(required)
+        data = frame.copy()
+        if "volume" not in data.columns:
+            data["volume"] = pd.NA
+        selected.add("volume")
+        renamed = data[list(selected)].copy()
         return renamed.rename(columns={c: f"{prefix}_{c}" for c in renamed.columns})
 
     data = side_frame(call_candles, "ce").join(
@@ -223,7 +228,9 @@ def run_dual_backtest(call_candles, put_candles, slippage_pct=0.0,
                 prefix = "ce" if side == "CE" else "pe"
                 strike = row[f"{prefix}_strike"]
                 option_open = row[f"{prefix}_open"]
-                if pd.notna(strike) and pd.notna(option_open):
+                volume = row.get(f"{prefix}_volume", pd.NA)
+                volume_ok = pd.isna(volume) or float(volume) > 0
+                if pd.notna(strike) and pd.notna(option_open) and volume_ok:
                     raw_entry = float(option_open)
                     entry_fill = raw_entry * (1.0 + slip)
                     lot_cost = entry_fill * Config.lot_size
