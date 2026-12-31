@@ -367,3 +367,70 @@ def test_dual_backtest_uses_independent_index_close_for_signals():
             options, options, capital=100000.0,
             index_candles=index.iloc[:0],
         )
+
+
+def test_option_provider_schema_and_ist_timezone(tmp_path):
+    from data_provider import OptionDataProvider, StoloOptionProvider, CANONICAL_COLUMNS
+
+    csv_path = tmp_path / "sample.csv"
+    pd.DataFrame({
+        "timestamp": ["2026-01-05 09:15:00+05:30", "2026-01-05 09:20:00+05:30"],
+        "open": [100, 101], "high": [102, 103], "low": [99, 100],
+        "close": [101, 102], "volume": [1000, 1100],
+        "contract_id": ["NIFTY26010825000CE", "NIFTY26010825000CE"],
+        "expiry": ["2026-01-08", "2026-01-08"],
+        "strike": [25000, 25000], "option_type": ["CE", "CE"],
+        "symbol": ["NIFTY", "NIFTY"],
+    }).to_csv(csv_path, index=False)
+    provider = StoloOptionProvider(csv_path)
+    assert isinstance(provider, OptionDataProvider)
+    frame = provider.get_contract_candles(
+        "NIFTY", "2026-01-08", 25000, "CE", 5,
+        pd.Timestamp("2026-01-05 09:15", tz="Asia/Kolkata"),
+        pd.Timestamp("2026-01-05 09:20", tz="Asia/Kolkata"),
+    )
+    assert all(column in frame.columns for column in CANONICAL_COLUMNS)
+    assert str(frame["timestamp"].dt.tz) == "Asia/Kolkata"
+    assert frame["contract_id"].nunique() == 1
+    assert frame["strike"].dtype.kind in "fi"
+
+
+def test_contract_continuity_flags_multiple_contract_ids_and_strikes():
+    from validate import validate_trade_continuity
+
+    idx = pd.date_range("2026-01-05 09:15", periods=3, freq="5min",
+                        tz="Asia/Kolkata")
+    candles = pd.DataFrame({
+        "timestamp": idx, "open": [100, 101, 102], "high": [101, 102, 103],
+        "low": [99, 100, 101], "close": [100, 101, 102], "volume": [1, 1, 1],
+        "contract_id": ["A", "B", "B"], "expiry": ["2026-01-08"] * 3,
+        "strike": [25000, 25050, 25050], "option_type": ["CE"] * 3,
+    })
+    trades = pd.DataFrame([{
+        "entry_time": idx[0], "exit_time": idx[2], "option_type": "CE",
+        "strike": 25000, "net_pnl": 10,
+    }])
+    findings = validate_trade_continuity(trades, {"CE": candles, "PE": candles})
+    assert findings
+    assert any("contract_id continuity failed" in issue
+               for issue in findings[0]["issues"])
+    assert any("strike continuity failed" in issue
+               for issue in findings[0]["issues"])
+
+
+def test_missing_session_candle_detection():
+    from validate import validate_candles
+
+    idx = pd.to_datetime([
+        "2026-01-05 09:15:00+05:30",
+        "2026-01-05 09:20:00+05:30",
+        "2026-01-05 09:30:00+05:30",
+    ])
+    frame = pd.DataFrame({
+        "timestamp": idx, "open": [100, 101, 102], "high": [101, 102, 103],
+        "low": [99, 100, 101], "close": [100, 101, 102], "volume": [1, 1, 1],
+        "contract_id": ["A"] * 3, "expiry": ["2026-01-08"] * 3,
+        "strike": [25000] * 3, "option_type": ["CE"] * 3,
+    })
+    result = validate_candles(frame, interval_minutes=5)
+    assert "2026-01-05 09:25:00+05:30" in result["missing_session_bars"]
